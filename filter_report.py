@@ -1,6 +1,7 @@
 """Filter a breakout scan report down to the stocks worth sizing.
 
-Keeps BUY NOW / BUY rows, then drops failed breakouts and weak volume.
+Keeps BUY NOW / BUY rows, then drops failed breakouts, extended setups
+and weak volume.
 Exits with an error if the report is not from the expected date, so an old
 report is never mistaken for today's.
 
@@ -26,13 +27,14 @@ def split(master: pd.DataFrame, min_volume_x: float = MIN_VOLUME_X):
     """Return (kept, dropped); dropped rows carry a 'reason' column."""
     buys = master[master["action"].isin(["BUY NOW", "BUY"])].copy()
     failed = (buys["setup_type"] == "Failed") | (buys["live_status"] == "Failed")
+    extended = buys["setup_type"] == "Extended"
     # Written as "not >=" so that a missing volume is dropped, not kept.
     weak = ~(buys["volume_x"] >= min_volume_x)
     buys["reason"] = [
-        "; ".join(t for t, hit in (("failed breakout", f), ("weak volume", w)) if hit)
-        for f, w in zip(failed, weak)
+        "; ".join(t for t, hit in (("failed breakout", f), ("extended", e), ("weak volume", w)) if hit)
+        for f, e, w in zip(failed, extended, weak)
     ]
-    drop = failed | weak
+    drop = failed | extended | weak
     kept = buys[~drop].sort_values("final_score", ascending=False)
     return kept.drop(columns="reason"), buys[drop]
 
