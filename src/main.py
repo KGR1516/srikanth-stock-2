@@ -1,7 +1,10 @@
 """Entry point — orchestrates fetch → detect → score → report."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import click
+import pandas as pd
 
 from config import settings
 from src.data import nse_fetcher
@@ -11,7 +14,8 @@ from src.reports import excel_generator
 from src.utils.logger import log
 
 
-def run_scan(symbols: list[str] | None = None) -> "tuple":
+def run_scan(symbols: list[str] | None = None) -> tuple[pd.DataFrame | None, Path | None]:
+    """Run one scan. Returns (scored rows, report path), or (None, None) with no data."""
     log.info("=" * 60)
     log.info("Breakout scan starting")
 
@@ -35,16 +39,13 @@ def run_scan(symbols: list[str] | None = None) -> "tuple":
     return scored, report_path
 
 
-def _print_summary(df):
+def _print_summary(df: pd.DataFrame) -> None:
     counts = df["action"].value_counts().to_dict()
     print("\nDAILY BREAKOUT SUMMARY")
     print("=" * 80)
     print(f"Total screened: {len(df)}")
-    print(f"BUY NOW: {counts.get('BUY NOW', 0)}")
-    print(f"BUY: {counts.get('BUY', 0)}")
-    print(f"WATCH: {counts.get('WATCH', 0)}")
-    print(f"AVOID: {counts.get('AVOID', 0)}")
-    print(f"SKIP: {counts.get('SKIP', 0)}")
+    for _, action, _ in settings.ACTION_BANDS:
+        print(f"{action}: {counts.get(action, 0)}")
 
     top = df[df["action"].isin(["BUY NOW", "BUY"])].head(5)
     if not top.empty:

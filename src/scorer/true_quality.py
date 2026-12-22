@@ -23,7 +23,7 @@ def _scale(value: float, lo: float, hi: float) -> float:
 
 
 def _entry_checks(row: pd.Series) -> float:
-    """4-check rule: near level, RSI ok, liquid, not penny → 0..25."""
+    """4-check rule: near level, RSI ok, liquid, not penny."""
     checks = [row["near_level"], row["rsi_ok"], row["liquid"], row["not_penny"]]
     passed = sum(bool(c) for c in checks)
     return passed / 4 * settings.WEIGHTS["entry_checks"]
@@ -134,6 +134,19 @@ def score_row(row: pd.Series) -> dict:
     return components
 
 
+def _assign_actions(df: pd.DataFrame, rows) -> None:
+    """Set action and position_size from final_score for the selected rows."""
+    verdicts = df.loc[rows, "final_score"].apply(settings.action_for)
+    df.loc[rows, "action"] = verdicts.apply(lambda t: t[0])
+    df.loc[rows, "position_size"] = verdicts.apply(lambda t: t[1])
+
+
+def _rank(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.sort_values("final_score", ascending=False).reset_index(drop=True)
+    df["true_rank"] = df.index + 1
+    return df
+
+
 def score(df: pd.DataFrame) -> pd.DataFrame:
     """Add component columns, final_score, action, position_size, and rank."""
     empty_cols = [
@@ -151,13 +164,8 @@ def score(df: pd.DataFrame) -> pd.DataFrame:
     breakdown = df.apply(score_row, axis=1, result_type="expand")
     df = pd.concat([df, breakdown], axis=1)
 
-    verdicts = df["final_score"].apply(settings.action_for)
-    df["action"] = verdicts.apply(lambda t: t[0])
-    df["position_size"] = verdicts.apply(lambda t: t[1])
-
-    df = df.sort_values("final_score", ascending=False).reset_index(drop=True)
-    df["true_rank"] = df.index + 1
-    return df
+    _assign_actions(df, slice(None))
+    return _rank(df)
 
 
 def _fundamental_score(row: pd.Series) -> float | None:
@@ -208,10 +216,5 @@ def apply_fundamental_adjustment(df: pd.DataFrame) -> pd.DataFrame:
         df.loc[has_fundamentals, "final_score"] + df.loc[has_fundamentals, "fundamental_bonus"]
     ).clip(0, 100).round().astype(int)
 
-    banded = df.loc[has_fundamentals, "final_score"].apply(settings.action_for)
-    df.loc[has_fundamentals, "action"] = banded.apply(lambda t: t[0])
-    df.loc[has_fundamentals, "position_size"] = banded.apply(lambda t: t[1])
-
-    df = df.sort_values("final_score", ascending=False).reset_index(drop=True)
-    df["true_rank"] = df.index + 1
-    return df
+    _assign_actions(df, has_fundamentals)
+    return _rank(df)

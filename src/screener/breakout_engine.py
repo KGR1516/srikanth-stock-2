@@ -1,10 +1,11 @@
 """Breakout detection — classifies each stock into a setup type.
 
-Setup types (from README):
+Setup types (first match wins, top to bottom in classify()):
   Strong Fresh : <=1% above level, volume >=5x, RSI < 70
   Fresh        : <=2% above level, volume >=5x, RSI < 70
   Solid        : <=3% above level, volume >=3x, RSI < 75
-  Extended     : >5% above level OR RSI >= 75
+  Extended     : >5% above level OR RSI >= 75, and also the catch-all for
+                 anything that fits no other type (e.g. a low-volume breakout)
   Failed       : price fell back below breakout level
 """
 from __future__ import annotations

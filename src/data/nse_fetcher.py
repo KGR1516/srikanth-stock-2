@@ -1,9 +1,10 @@
-"""Fetches the stock universe and 60-day OHLCV history.
+"""Fetches the stock universe, daily OHLCV history and fundamentals.
 
 Strategy:
-  1. Build a universe (watchlist file → nsepython index constituents → fallback list).
-  2. Pull daily OHLCV per symbol via yfinance.
-  3. Compute derived fields (RSI, volume multiple, turnover).
+  1. Build a universe: watchlist -> full NSE list -> index constituents ->
+     small hardcoded list, stopping at the first that yields symbols.
+  2. Pull daily OHLCV per symbol via yfinance (settings.HISTORY_DAYS).
+  3. Reduce each symbol's history to one snapshot row (see _snapshot).
 
 Network calls are defensive: any single symbol failure is logged and skipped,
 so a partial outage never aborts the whole scan.
@@ -13,10 +14,10 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from functools import lru_cache
+from io import StringIO
 
 import pandas as pd
 import requests
-from io import StringIO
 
 from config import settings
 from src.utils.logger import log
@@ -27,6 +28,13 @@ _FALLBACK_UNIVERSE = [
     "BHARTIARTL", "LT", "AXISBANK", "KOTAKBANK", "HINDUNILVR", "BAJFINANCE",
     "MARUTI", "SUNPHARMA", "TITAN", "IRCTC", "SWIGGY", "DEVYANI", "BSOFT",
 ]
+
+_MIN_BARS = 20  # fewer daily bars than this and the symbol is skipped
+
+_CONFLUENCE_FIELDS = (
+    "confluence_score", "conf_trend", "conf_momentum", "conf_overlap", "conf_volume",
+    "indicators_computed",
+)
 
 
 def load_watchlist() -> list[str] | None:
@@ -46,9 +54,8 @@ def load_watchlist() -> list[str] | None:
 def _index_universe() -> list[str] | None:
     """Try to pull index constituents via nsepython."""
     try:
-        from nsepython import nse_get_index_list, nse_get_index_quote  # noqa
         # nsepython APIs vary across versions; keep this best-effort.
-        from nsepython import nsefetch  # noqa
+        from nsepython import nsefetch
         idx = settings.NIFTY_INDEX.replace(" ", "%20")
         url = f"https://www.nseindia.com/api/equity-stockIndices?index={idx}"
         data = nsefetch(url)
@@ -166,154 +173,168 @@ def fetch_fundamentals(symbols: list[str]) -> pd.DataFrame:
             rows.append(fut.result())
     return pd.DataFrame(rows)
 
-@lru_cache(maxsize=1)
-def _nifty_lookback_return() -> float:
-    """% return of the Nifty 50 index over settings.RS_LOOKBACK trading days.
 
-    Cached for the life of the process — computed once per scan run.
-    """
+def _daily_history(ticker: str) -> pd.DataFrame:
+    """Unadjusted daily bars. Raises whatever yfinance raises."""
     import yfinance as yf
 
+    return yf.Ticker(ticker).history(
+        period=f"{settings.HISTORY_DAYS}d", interval="1d", auto_adjust=False
+    )
+
+
+def _lookback_return(close: pd.Series) -> float:
+    """% return over settings.RS_LOOKBACK trading days."""
+    return float((close.iloc[-1] / close.iloc[-(settings.RS_LOOKBACK + 1)] - 1) * 100)
+
+
+@lru_cache(maxsize=1)
+def _nifty_lookback_return() -> float:
+    """Nifty 50 return over the lookback; 0.0 if unavailable.
+
+    Cached for the life of the process: computed once per scan run.
+    """
     try:
-        idx_df = yf.Ticker("^NSEI").history(
-            period=f"{settings.HISTORY_DAYS}d", interval="1d", auto_adjust=False
-        )
+        idx_df = _daily_history("^NSEI")
     except Exception as e:  # noqa: BLE001
         log.debug(f"Nifty index history error {e}")
         return 0.0
 
     if idx_df is None or len(idx_df) < settings.RS_LOOKBACK + 1:
         return 0.0
-
-    closes = idx_df["Close"]
-    lb = settings.RS_LOOKBACK
     try:
-        return float((closes.iloc[-1] / closes.iloc[-(lb + 1)] - 1) * 100)
+        return _lookback_return(idx_df["Close"])
     except (IndexError, ZeroDivisionError):
         return 0.0
 
 
-def _fetch_one(symbol: str) -> dict | None:
-    """Fetch history for a single symbol and compute the per-stock row."""
-    import yfinance as yf
-
-    ticker = f"{symbol}{settings.YF_SUFFIX}"
+def _load_bars(symbol: str) -> pd.DataFrame | None:
+    """Clean daily bars for one symbol, or None if unusable."""
     try:
-        df = yf.Ticker(ticker).history(
-            period=f"{settings.HISTORY_DAYS}d", interval="1d", auto_adjust=False
-        )
+        df = _daily_history(f"{symbol}{settings.YF_SUFFIX}")
     except Exception as e:  # noqa: BLE001
         log.debug(f"{symbol}: history error {e}")
         return None
 
-    if df is None or df.empty or len(df) < 20:
+    if df is None or df.empty or len(df) < _MIN_BARS:
         log.debug(f"{symbol}: insufficient history")
         return None
 
-    df = df.rename(columns=str.title)
-    df = df.dropna(subset=["Close", "Volume"])
-    if len(df) < 20:
+    df = df.rename(columns=str.title).dropna(subset=["Close", "Volume"])
+    if len(df) < _MIN_BARS:
         log.debug(f"{symbol}: insufficient history after dropping NaN rows")
         return None
+    return df
+
+
+def _last(series: pd.Series, ndigits: int) -> float | None:
+    """Latest value rounded, or None when it is NaN."""
+    value = series.iloc[-1]
+    return round(float(value), ndigits) if pd.notna(value) else None
+
+
+def _scored_indicators(df: pd.DataFrame) -> dict:
+    """Indicators that feed the breakout gates and the score."""
     close = df["Close"]
-    last = close.iloc[-1]
-
-    rsi_series = indicators.rsi(close, settings.RSI_PERIOD)
-    vol_x = indicators.volume_multiple(df["Volume"], settings.VOLUME_AVG_WINDOW)
-
-    ema20 = indicators.ema(close, settings.EMA_FAST)
-    ema50 = indicators.ema(close, settings.EMA_MID)
-    ema200 = indicators.ema(close, settings.EMA_SLOW)
+    ema50 = indicators.ema(close, settings.EMA_MID).iloc[-1]
+    ema200 = indicators.ema(close, settings.EMA_SLOW).iloc[-1]
     _, _, macd_hist = indicators.macd(
         close, settings.MACD_FAST, settings.MACD_SLOW, settings.MACD_SIGNAL_PERIOD
     )
-    adx14 = indicators.adx(df["High"], df["Low"], close, settings.ADX_PERIOD)
+    adx = indicators.adx(df["High"], df["Low"], close, settings.ADX_PERIOD)
+    return {
+        "ema20": round(float(indicators.ema(close, settings.EMA_FAST).iloc[-1]), 2),
+        "ema50": round(float(ema50), 2),
+        # Too little history for a 200 EMA: reuse the 50 EMA.
+        "ema200": round(float(ema200 if pd.notna(ema200) else ema50), 2),
+        "macd_hist": round(float(macd_hist.iloc[-1]), 3),
+        "adx": round(float(adx.iloc[-1]), 1),
+    }
 
-    # Additional indicators (volatility / momentum / trend context) — informational
-    # columns only, not wired into scoring or breakout classification.
-    upper_bb, _mid_bb, lower_bb = indicators.bbands(close, settings.BBANDS_PERIOD, settings.BBANDS_STD)
-    bb_width = float(upper_bb.iloc[-1] - lower_bb.iloc[-1])
-    bb_percent = round(float((last - lower_bb.iloc[-1]) / bb_width), 3) if bb_width > 0 else None
 
-    atr14 = indicators.atr(df["High"], df["Low"], close, settings.ATR_PERIOD)
-    atr_pct = (
-        round(float(atr14.iloc[-1] / last * 100), 2)
-        if last and pd.notna(atr14.iloc[-1]) else None
+def _informational_indicators(df: pd.DataFrame) -> dict:
+    """Report-only context columns: never used for scoring or classification."""
+    high, low, close = df["High"], df["Low"], df["Close"]
+    last = close.iloc[-1]
+
+    upper, _, lower = indicators.bbands(close, settings.BBANDS_PERIOD, settings.BBANDS_STD)
+    bb_width = float(upper.iloc[-1] - lower.iloc[-1])
+    atr = indicators.atr(high, low, close, settings.ATR_PERIOD).iloc[-1]
+    stoch_k, _ = indicators.stochastic(high, low, close)
+    vwap = indicators.vwap(high, low, close, df["Volume"]).iloc[-1]
+    _, st_dir = indicators.supertrend(
+        high, low, close, settings.SUPERTREND_PERIOD, settings.SUPERTREND_MULTIPLIER
     )
+    direction = st_dir.iloc[-1]
 
-    stoch_k, _stoch_d = indicators.stochastic(df["High"], df["Low"], close)
-    stoch_k_val = round(float(stoch_k.iloc[-1]), 1) if pd.notna(stoch_k.iloc[-1]) else None
+    return {
+        "bb_percent": round(float((last - lower.iloc[-1]) / bb_width), 3) if bb_width > 0 else None,
+        "atr_pct": round(float(atr / last * 100), 2) if last and pd.notna(atr) else None,
+        "stoch_k": _last(stoch_k, 1),
+        "vwap_dist_pct": round((last - vwap) / vwap * 100, 2) if pd.notna(vwap) and vwap else None,
+        "supertrend_dir": ("Up" if direction > 0 else "Down") if pd.notna(direction) else None,
+    }
 
-    vwap_series = indicators.vwap(df["High"], df["Low"], close, df["Volume"])
-    vwap_val = float(vwap_series.iloc[-1]) if pd.notna(vwap_series.iloc[-1]) else None
-    vwap_dist_pct = round((last - vwap_val) / vwap_val * 100, 2) if vwap_val else None
 
-    _, st_dir_series = indicators.supertrend(
-        df["High"], df["Low"], close, settings.SUPERTREND_PERIOD, settings.SUPERTREND_MULTIPLIER
+def _confluence(symbol: str, df: pd.DataFrame, turnover_cr: float) -> dict:
+    """Full-catalogue consensus, or all-None fields when skipped or failed.
+
+    This is the expensive step of the scan, so it is skipped for symbols that
+    breakout_engine.screen() would discard anyway: the condition mirrors its
+    price/liquidity filter. A failure never drops the symbol; the scorer treats
+    a missing confluence_score as neutral.
+    """
+    conf: dict = {}
+    eligible = (
+        df["Close"].iloc[-1] >= settings.MIN_PRICE and turnover_cr >= settings.MIN_TURNOVER_CR
     )
-    st_dir_val = st_dir_series.iloc[-1]
-    supertrend_dir = ("Up" if st_dir_val > 0 else "Down") if pd.notna(st_dir_val) else None
-
-    # breakout level = highest close over the lookback window, excluding today
-    lookback = df.iloc[-(settings.BREAKOUT_LOOKBACK + 1):-1]
-    if lookback.empty:
-        return None
-    breakout_level = float(lookback["Close"].max())
-
-    turnover_cr = float(last * df["Volume"].iloc[-1]) / 1e7  # ₹ crore
-
-    # Full pandas-ta-classic catalogue (~370 columns) reduced to a directional
-    # consensus. This is the expensive step in the scan, so it is skipped for
-    # symbols that screen() would discard anyway -- the condition below is
-    # exactly its penny/liquidity filter, so nothing that survives the screen
-    # loses its confluence score.
-    # It is also never allowed to break a symbol: on failure the row still
-    # returns, with confluence fields None, and scoring falls back to neutral.
-    conf = {}
-    eligible = last >= settings.MIN_PRICE and turnover_cr >= settings.MIN_TURNOVER_CR
     if settings.USE_ALL_INDICATORS and eligible:
         try:
             conf = indicators.confluence_signals(df)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             log.debug(f"{symbol}: confluence unavailable ({exc})")
+    return {key: conf.get(key) for key in _CONFLUENCE_FIELDS}
 
-    rel_strength = None
-    lb = settings.RS_LOOKBACK
-    if len(close) > lb:
-        try:
-            stock_ret = float((close.iloc[-1] / close.iloc[-(lb + 1)] - 1) * 100)
-            rel_strength = round(stock_ret - _nifty_lookback_return(), 2)
-        except (IndexError, ZeroDivisionError):
-            rel_strength = None
+
+def _relative_strength(close: pd.Series) -> float | None:
+    """Stock return minus Nifty return over the lookback, in % points."""
+    if len(close) <= settings.RS_LOOKBACK:
+        return None
+    try:
+        return round(_lookback_return(close) - _nifty_lookback_return(), 2)
+    except (IndexError, ZeroDivisionError):
+        return None
+
+
+def _snapshot(symbol: str, df: pd.DataFrame) -> dict:
+    """Reduce one symbol's bars to the row the rest of the pipeline works on."""
+    close, volume = df["Close"], df["Volume"]
+    last = close.iloc[-1]
+    # Breakout level = highest close over the lookback window, excluding today.
+    lookback = df.iloc[-(settings.BREAKOUT_LOOKBACK + 1):-1]
+    turnover_cr = float(last * volume.iloc[-1]) / 1e7  # rupees crore
 
     return {
         "symbol": symbol,
         "close": round(float(last), 2),
         "prev_close": round(float(close.iloc[-2]), 2),
-        "breakout_level": round(breakout_level, 2),
-        "rsi": round(float(rsi_series.iloc[-1]), 1),
-        "volume_x": vol_x,
+        "breakout_level": round(float(lookback["Close"].max()), 2),
+        "rsi": round(float(indicators.rsi(close, settings.RSI_PERIOD).iloc[-1]), 1),
+        "volume_x": indicators.volume_multiple(volume, settings.VOLUME_AVG_WINDOW),
         "turnover_cr": round(turnover_cr, 1),
         "high_60d": round(float(lookback["High"].max()), 2),
-        "ema20": round(float(ema20.iloc[-1]), 2),
-        "ema50": round(float(ema50.iloc[-1]), 2),
-        "ema200": round(float(ema200.iloc[-1]), 2) if pd.notna(ema200.iloc[-1]) else round(float(ema50.iloc[-1]), 2),
-        "macd_hist": round(float(macd_hist.iloc[-1]), 3),
-        "adx": round(float(adx14.iloc[-1]), 1),
-        "bb_percent": bb_percent,
-        "atr_pct": atr_pct,
-        "stoch_k": stoch_k_val,
-        "vwap_dist_pct": vwap_dist_pct,
-        "supertrend_dir": supertrend_dir,
-        "confluence_score": conf.get("confluence_score"),
-        "conf_trend": conf.get("conf_trend"),
-        "conf_momentum": conf.get("conf_momentum"),
-        "conf_overlap": conf.get("conf_overlap"),
-        "conf_volume": conf.get("conf_volume"),
-        "indicators_computed": conf.get("indicators_computed"),
+        **_scored_indicators(df),
+        **_informational_indicators(df),
+        **_confluence(symbol, df, turnover_cr),
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
-        "rel_strength": rel_strength,
+        "rel_strength": _relative_strength(close),
     }
+
+
+def _fetch_one(symbol: str) -> dict | None:
+    """Fetch one symbol and return its snapshot row, or None if unusable."""
+    df = _load_bars(symbol)
+    return None if df is None else _snapshot(symbol, df)
 
 
 def fetch_market_data(symbols: list[str] | None = None) -> pd.DataFrame:
