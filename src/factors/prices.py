@@ -9,14 +9,13 @@ import pandas as pd
 import requests
 
 from config import settings
-from src.data.nse_fetcher import _NSE_EQUITY_LIST_URLS, _NSE_HEADERS
+from src.data.nse_fetcher import _NSE_EQUITY_LIST_URLS, _NSE_HEADERS, wrong_split_moves
 from src.utils import session
 from src.utils.logger import log
 
 HISTORY_YEARS = 12  # 10 years of tests, after enough history for the slowest signal
 BATCH = 100
 SPLITS = "Stock Splits"
-SPLIT_DAY_MOVE = 0.15  # a bigger adjusted move on a split or bonus day means a wrong adjustment
 
 
 def _csv(urls: list[str]) -> pd.DataFrame:
@@ -90,14 +89,14 @@ def clean(prices: dict[str, pd.DataFrame], now: datetime | None = None) -> dict[
     prices = {f: df.set_axis(days)[keep] for f, df in prices.items()}
     splits = prices.pop(SPLITS, None)
     # NSE price bands rule out a one-day halving or doubling, so such a jump is a split
-    # or bonus Yahoo has not adjusted for. A large move on a split day is the same fault in
-    # a milder form. Keep only the history after the last such day.
+    # or bonus Yahoo has not adjusted for. Smaller ratios need the split itself to tell a
+    # wrong adjustment from a real move. Keep only the history after the last such day.
     filled = prices["Close"].ffill()
     step = filled / filled.shift()
     jump = (step < 0.5) | (step > 2.0)
     if splits is not None and not splits.empty:
-        near = (splits.fillna(0) > 0).astype(float).rolling(3, center=True, min_periods=1).max() > 0
-        jump |= near.reindex(columns=jump.columns, fill_value=False) & ((step - 1).abs() > SPLIT_DAY_MOVE)
+        near = splits.where(splits > 0).rolling(3, center=True, min_periods=1).max()
+        jump |= wrong_split_moves(step, near.reindex(columns=jump.columns))
     for sym in jump.columns[jump.any()]:
         old = jump.index < jump.index[jump[sym]][-1]
         for df in prices.values():
