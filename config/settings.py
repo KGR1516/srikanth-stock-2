@@ -116,6 +116,7 @@ FUND_PE_CAUTION = _f("FUND_PE_CAUTION", 60)      # PE above this trims the bonus
 
 WATCHLIST_FILE = BASE_DIR / "data" / "input" / "watchlist.txt"
 OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", BASE_DIR / "data" / "output"))
+COMPANY_CACHE = Path(os.getenv("COMPANY_CACHE", BASE_DIR / "data" / "cache" / "company.json"))
 LOG_DIR = BASE_DIR / "logs"
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 

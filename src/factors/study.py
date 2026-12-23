@@ -6,12 +6,35 @@ both halves of the period and by more than luck should give.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
 from src.leaders.backtest import GROUP_SIZES, size_groups
 
 STRONG, SOME = 3.0, 2.0  # t-values; 3 rather than 2 because dozens of factors are tried
+PICKS = 10
+TOGETHER = "All 30"
+
+
+@dataclass(frozen=True)
+class Style:
+    """A way of investing: how long shares are held and what a round trip costs."""
+
+    name: str
+    holds: dict[str, int]  # trading days
+    main_hold: str
+    step: int  # trading days between test dates
+    next_open: bool  # buy at the next morning's open rather than at the close
+    cost: float = 0.0025  # brokerage, taxes and charges for buying and selling once
+
+    def overlap(self) -> dict[str, int]:
+        return {h: max(1, -(-days // self.step)) for h, days in self.holds.items()}
+
+
+LONG_TERM = Style("Long-term", {"6 months": 126, "12 months": 252}, "6 months", 21, False)
+DAY_TO_DAY = Style("Day-to-day", {"1 day": 1, "5 days": 5, "10 days": 10}, "5 days", 5, True)
 
 
 def forward_returns(prices: dict[str, pd.DataFrame], days: int, next_open: bool) -> pd.DataFrame:
@@ -84,3 +107,76 @@ def summarise(results: pd.DataFrame, overlap: dict[str, int], short_history: boo
                      abs(t), verdict, len(g), g["stocks"].mean()))
     return pd.DataFrame(rows, columns=["factor", "hold", "better", "lead", "beat", "gap", "gap_first",
                                        "gap_second", "t", "verdict", "dates", "stocks"])
+
+
+def choose(results: pd.DataFrame, style: Style, hold: str, dates: pd.DatetimeIndex) -> dict[str, int]:
+    """Factors that passed the strong test in the first half: {name: 1 if high is better, else -1}."""
+    middle, gap = len(dates) // 2, style.overlap()[hold]
+    early = results[(results["hold"] == hold) & (results["date"] < dates[middle - gap])]
+    table = summarise(early, style.overlap())
+    table = table[table["t"] >= STRONG]
+    return {r.factor: 1 if r.better == "High" else -1 for r in table.itertuples()}
+
+
+def combine(scores: dict[str, pd.DataFrame], chosen: dict[str, int], turnover: pd.DataFrame,
+            eligible: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.DataFrame:
+    """Average rank (0-1) of each stock among its size group over the chosen factors."""
+    rows = {}
+    for day in dates:
+        groups = size_groups(turnover.loc[day].where(eligible.loc[day]))
+        rows[day] = score_now({n: scores[n].loc[day] for n in chosen}, chosen, groups)
+    return pd.DataFrame(rows).T.reindex(columns=turnover.columns)
+
+
+def score_now(values: dict[str, pd.Series], chosen: dict[str, int], groups: pd.Series) -> pd.Series:
+    """Combined score of each stock in `groups`; needs at least half of the factors."""
+    table = pd.DataFrame({n: v.reindex(groups.index).astype(float) * chosen[n] for n, v in values.items()})
+    ranks = table.groupby(groups).rank(pct=True)
+    return ranks.mean(axis=1).where(ranks.notna().mean(axis=1) >= 0.5)
+
+
+def test_picks(score: pd.DataFrame, ahead: dict[str, pd.DataFrame], turnover: pd.DataFrame,
+               eligible: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.DataFrame:
+    """What the 10 best stocks of each size did next, against typical stocks of that size."""
+    rows = []
+    for day in dates:
+        groups = size_groups(turnover.loc[day].where(eligible.loc[day]))
+        for hold, returns in ahead.items():
+            for size in GROUP_SIZES:
+                members = groups.index[groups == size]
+                future = returns.loc[day, members].astype(float).dropna()
+                best = score.loc[day, future.index].dropna().nlargest(PICKS).index
+                if len(best) < PICKS or len(future) < len(members) / 2:
+                    continue
+                got = future[best]
+                rows.append((size, hold, day, got.mean(), future.mean(), (got > future.median()).mean(),
+                             (got > 0).mean(), (future > 0).mean()))
+    out = pd.DataFrame(rows, columns=["group", "hold", "date", "picks", "typical", "beat", "gain", "typical_gain"])
+    keys = ["hold", "date"]
+    whole = out[out.groupby(keys)["group"].transform("size") == len(GROUP_SIZES)]
+    together = whole.drop(columns="group").groupby(keys, as_index=False).mean().assign(group=TOGETHER)
+    return pd.concat([out, together], ignore_index=True)
+
+
+test_picks.__test__ = False  # not a pytest test
+
+
+def odds(tested: pd.DataFrame, style: Style) -> pd.DataFrame:
+    """Average result with 95% ranges, per size group and holding period."""
+    rows = []
+    for (group, hold), g in tested.sort_values("date").groupby(["group", "hold"], sort=False):
+        lap = style.overlap()[hold]
+        lead = (g["picks"] - g["typical"]).to_numpy()
+
+        def spread(x):
+            t = _t(x, lap)
+            return 1.96 * abs(x.mean() / t) if t else 0.0
+
+        wide, beat = spread(lead), g["beat"].to_numpy()
+        rows.append((group, hold, len(g), g["picks"].mean(), g["typical"].mean(), lead.mean(),
+                     lead.mean() - wide, lead.mean() + wide, lead.mean() - style.cost, beat.mean(),
+                     max(0.0, beat.mean() - spread(beat)), min(1.0, beat.mean() + spread(beat)),
+                     g["gain"].mean(), g["typical_gain"].mean()))
+    return pd.DataFrame(rows, columns=[
+        "group", "hold", "dates", "picks", "typical", "lead", "lead_low", "lead_high", "after_cost", "beat",
+        "beat_low", "beat_high", "gain", "typical_gain"]).set_index(["group", "hold"])

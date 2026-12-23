@@ -7,20 +7,36 @@ from __future__ import annotations
 
 import pandas as pd
 
+from src.data import company
 from src.factors import fundamental, study, technical
 from src.leaders import backtest, data
 from src.utils.logger import log
 
-LONG_HOLDS = {"6 months": 126, "12 months": 252}
-SHORT_HOLDS = {"1 day": 1, "5 days": 5, "10 days": 10}
 
-
-def _show(title: str, table: pd.DataFrame) -> None:
+def _show(title: str, table: pd.DataFrame, share: list[str]) -> None:
     out = table.copy()
-    for c in ["lead", "beat", "gap", "gap_first", "gap_second"]:
-        out[c] = (out[c] * 100).round(2)
-    out["t"], out["stocks"] = out["t"].round(1), out["stocks"].round()
-    print(f"\n=== {title}\n{out.sort_values(['hold', 't'], ascending=[True, False]).to_string(index=False)}")
+    out[share] = (out[share] * 100).round(2)
+    print(f"\n=== {title}\n{out.round(1 if 't' in out else 2).to_string()}")
+
+
+def _factors(title, results, style, short=False):
+    table = study.summarise(results, style.overlap(), short_history=short)
+    share = ["lead", "beat", "gap", "gap_first", "gap_second"]
+    table[share] *= 100
+    print(f"\n=== {title}\n" + table.sort_values(["hold", "t"], ascending=[True, False]).to_string(
+        index=False, float_format=lambda x: f"{x:.2f}"))
+
+
+def _combined(name, scores, results, ahead, style, turnover, eligible, dates):
+    """Choose on the first half, then show how the 10 best of each size did in the second."""
+    later = dates[len(dates) // 2:]
+    for hold in style.holds:
+        chosen = study.choose(results, style, hold, dates)
+        print(f"\n--- {name}: chosen on the first half for {hold}: {chosen}")
+        if chosen:
+            score = study.combine(scores, chosen, turnover, eligible, later)
+            table = study.odds(study.test_picks(score, {hold: ahead[hold]}, turnover, eligible, later), style)
+            _show(f"{name}, 10 best per size, unseen half", table, [c for c in table if c != "dates"])
 
 
 def main() -> None:
@@ -33,35 +49,31 @@ def main() -> None:
     start = close.index[-1] - pd.DateOffset(years=backtest.TEST_YEARS)
     months = backtest.month_ends(close.index)
     months = months[months >= start]
-    weeks = close.index[close.index >= start][::5]
+    weeks = close.index[close.index >= start][::study.DAY_TO_DAY.step]
 
-    ahead = {h: study.forward_returns(prices, d, next_open=False) for h, d in LONG_HOLDS.items()}
-    long_overlap = {h: d // 21 for h, d in LONG_HOLDS.items()}
-    results = study.run(technical.long_term(prices), ahead, turnover, eligible, months)
-    _show("LONG-TERM TECHNICAL", study.summarise(results, long_overlap))
+    for style, build, dates in ((study.LONG_TERM, technical.long_term, months),
+                                (study.DAY_TO_DAY, technical.day_to_day, weeks)):
+        ahead = {h: study.forward_returns(prices, d, style.next_open) for h, d in style.holds.items()}
+        scores = build(prices)
+        results = study.run(scores, ahead, turnover, eligible, dates)
+        _factors(f"{style.name} TECHNICAL", results, style)
+        _combined(style.name, scores, results, ahead, style, turnover, eligible, dates)
 
-    soon = {h: study.forward_returns(prices, d, next_open=True) for h, d in SHORT_HOLDS.items()}
-    results = study.run(technical.day_to_day(prices), soon, turnover, eligible, weeks)
-    short_overlap = {h: max(1, -(-d // 5)) for h, d in SHORT_HOLDS.items()}
-    _show("DAY-TO-DAY TECHNICAL", study.summarise(results, short_overlap))
-
+    style = study.LONG_TERM
     recent = months[months >= close.index[-1] - pd.DateOffset(months=42)]
     used = set()
     for day in recent:
         used |= set(backtest.size_groups(turnover.loc[day].where(eligible.loc[day])).index)
-    log.info(f"Downloading company accounts for {len(used)} stocks")
-    accounts, info = fundamental.download(sorted(used))
-    years = pd.Series([t.index.max().year for t in accounts.values()]).value_counts().to_dict()
-    log.info(f"Latest report year: {years}; reports per stock: "
-             f"{pd.Series([len(t) for t in accounts.values()]).value_counts().to_dict()}; "
-             f"currency: {pd.Series([i.get('financialCurrency') for i in info.values()]).value_counts().to_dict()}")
-    values = fundamental.history(accounts, info, close, recent)
+    records = company.get(sorted(used), ("accounts", "info"))
+    infos = [r["info"] for r in records.values() if r.get("info")]
+    log.info(f"Currency: {pd.Series([i.get('financialCurrency') for i in infos]).value_counts().to_dict()}")
+    log.info("Info fields: " + ", ".join(f"{k} {sum(k in i for i in infos) / max(1, len(infos)):.0%}" for k in company.INFO))
+    values = fundamental.history(records, close, recent)
     log.info("Share of stocks with each figure: " + ", ".join(
         f"{n} {t[sorted(used)].iloc[-1].notna().mean():.0%}" for n, t in values.items()))
+    ahead = {h: study.forward_returns(prices, d, False) for h, d in style.holds.items()}
     results = study.run(values, ahead, turnover, eligible, recent)
-    _show("LONG-TERM FUNDAMENTAL", study.summarise(results, long_overlap, short_history=True))
-    fields = pd.Series([k for i in info.values() for k, v in i.items() if v is not None]).value_counts() / len(info)
-    log.info("Company info fields: " + ", ".join(f"{k} {v:.0%}" for k, v in fields.items() if v > 0.4))
+    _factors("Long-term FUNDAMENTAL", results, style, short=True)
 
 
 if __name__ == "__main__":
