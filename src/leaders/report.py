@@ -57,7 +57,8 @@ def verdict_text(summary: pd.DataFrame, rule: str) -> str:
     }[result]
     return (f"{result}: in {row['months']:.0f} months the rule had not seen, its picks returned "
             f"{row['extra'] * 100:+.1f} points vs typical stocks over the next {backtest.CHOOSE_ON} "
-            f"(95% range {row['extra_low'] * 100:+.1f} to {row['extra_high'] * 100:+.1f}). {meaning}")
+            f"(95% range {row['extra_low'] * 100:+.1f} to {row['extra_high'] * 100:+.1f}). {meaning} "
+            f"{row['beat'] * 100:.0f}% of the picks beat a typical stock; luck is 50%.")
 
 
 def odds_text(summary: pd.DataFrame, rule: str, size: str, hold: str) -> str:
@@ -67,7 +68,8 @@ def odds_text(summary: pd.DataFrame, rule: str, size: str, hold: str) -> str:
             f"{row['gain'] * 100:.0f}% rose, against {row['typical_gain'] * 100:.0f}% of all")
 
 
-def text(table: pd.DataFrame, summary: pd.DataFrame, rule: str, as_of: str, note: str) -> str:
+def text(table: pd.DataFrame, summary: pd.DataFrame, rule: str, winners: pd.DataFrame,
+         as_of: str, note: str) -> str:
     """The email body, also printed to the log."""
     lines = [f"WARNING: {note}\n"] if note else []
     lines += [f"Top 30 on prices of {as_of}", f"Rule: {rule} ({backtest.RULES[rule]})", "",
@@ -76,7 +78,12 @@ def text(table: pd.DataFrame, summary: pd.DataFrame, rule: str, as_of: str, note
         lines += ["", f"{size.upper()} CAPS"] + [odds_text(summary, rule, size, h) for h in ODDS] + [""]
         for sym, r in table[table["size"] == size].iterrows():
             lines.append(f"{r['rank']}. {sym} ({r['industry']}) {r['ret_12m'] * 100:+.0f}% in 12 months. "
-                         f"{r['confidence']}: {r['reason']}. Risks: {r['risks']}.")
+                         f"{r['confidence']}: {r['reason']} ({r['evidence']}). Risks: {r['risks']}.")
+    lines += ["", "BEST PERFORMERS OF THE LAST 10 YEARS, return a year",
+              "Hindsight: these already happened and are not picks."]
+    for size, group in winners.groupby("Size", sort=False):
+        lines.append(f"{size}: " + ", ".join(
+            f"{s} {r:+.0f}%" for s, r in zip(group["Symbol"], group["10-year return a year %"])))
     return "\n".join(lines + ["", *CAVEATS])
 
 
@@ -101,8 +108,8 @@ def ten_year_winners(perf: pd.DataFrame, members: pd.DataFrame, picks: pd.DataFr
     return out.assign(**{"In Top 30 now": out["Symbol"].isin(picks.index).map({True: "Yes", False: ""})})
 
 
-def write(path: Path, table: pd.DataFrame, summary: pd.DataFrame, rule: str, perf: pd.DataFrame,
-          members: pd.DataFrame, industries: pd.DataFrame, as_of: str, note: str) -> Path:
+def write(path: Path, table: pd.DataFrame, summary: pd.DataFrame, rule: str, winners: pd.DataFrame,
+          industries: pd.DataFrame, as_of: str, note: str) -> Path:
     top = table.reset_index()
     for hold in ODDS:
         odds = summary.xs(("check", rule, hold), level=("half", "rule", "hold"))
@@ -134,7 +141,7 @@ def write(path: Path, table: pd.DataFrame, summary: pd.DataFrame, rule: str, per
     path.parent.mkdir(parents=True, exist_ok=True)
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         for sheet, df in {"Top 30": top, "About": about, "Test Results": tests,
-                          "10-Year Winners": ten_year_winners(perf, members, table),
+                          "10-Year Winners": winners,
                           "Industries": sector}.items():
             ws = _write_df(writer, df, sheet)
             ws.freeze_panes = "A2"

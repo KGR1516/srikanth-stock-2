@@ -40,10 +40,11 @@ def main(email: bool) -> None:
     table = report.describe(picks, perf, industries, nse_fetcher.fetch_fundamentals(list(picks.index)))
 
     as_of = f"{close.index[-1]:%Y-%m-%d}"
-    note = session.stale_note(pd.DataFrame({"bar_date": [as_of]}))
+    note = session.stale_note(pd.DataFrame({"bar_date": [as_of]}), ready=session.SETTLED)
+    winners = report.ten_year_winners(perf, members, table)
     path = report.write(settings.OUTPUT_DIR / f"top30_{as_of}.xlsx", table, summary, rule,
-                        perf, members, industries, as_of, note)
-    body = report.text(table, summary, rule, as_of, note)
+                        winners, industries, as_of, note)
+    body = report.text(table, summary, rule, winners, as_of, note)
     print(body)
     log.info(f"Report written to {path}")
     if email:

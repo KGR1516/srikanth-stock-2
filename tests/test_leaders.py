@@ -151,7 +151,8 @@ def faked(monkeypatch, tmp_path, trending):
     monkeypatch.setattr(data.requests, "get", lambda url, **_: Reply(url))
     monkeypatch.setattr(yfinance, "download", download)
     monkeypatch.setattr(data.time, "sleep", lambda _: None)
-    monkeypatch.setattr(session, "now_ist", lambda: datetime(2026, 12, 23, 8, tzinfo=session.IST))
+    # Mid-session on the 23rd: the 22nd is the latest finished day, so no old-price warning.
+    monkeypatch.setattr(session, "now_ist", lambda: datetime(2026, 12, 23, 11, tzinfo=session.IST))
     monkeypatch.setattr(settings, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(nse_fetcher, "_fetch_fundamentals_one", lambda s: {
         "symbol": s, "sector": "x", "industry": "y", "earnings_growth": 0.3, "revenue_growth": 0.1})
@@ -169,6 +170,14 @@ def test_whole_run_writes_ten_of_each_size(faked):
     assert len(sheets["10-Year Winners"]) == 30
     assert "SUPPORTED" in result.output and "WARNING" not in result.output
     assert all(sym in result.output for sym in top["Symbol"])
+    assert all(sym in result.output for sym in sheets["10-Year Winners"]["Symbol"])
+    assert result.output.count("latest quarterly profit +30% on a year ago") == 30
+
+
+def test_old_prices_are_flagged(faked, monkeypatch):
+    monkeypatch.setattr(session, "now_ist", lambda: datetime(2026, 12, 23, 18, tzinfo=session.IST))
+    result = CliRunner().invoke(cli.main, [], catch_exceptions=False)
+    assert "WARNING: Prices are from Tue 22 Dec 2026, not Wed 23 Dec 2026" in result.output
 
 
 def test_no_list_is_written_when_yahoo_mostly_fails(faked):

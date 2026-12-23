@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timedelta
-from datetime import time as clock
 from io import StringIO
 
 import pandas as pd
@@ -99,7 +98,7 @@ def clean(close: pd.DataFrame, volume: pd.DataFrame, now: datetime | None = None
     now = now or session.now_ist()
     close.index = pd.DatetimeIndex(close.index).tz_localize(None).normalize()
     volume.index = close.index
-    if close.index[-1].date() == now.date() and now.time() < clock(15, 45):
+    if close.index[-1].date() == now.date() and now.time() < session.SETTLED:
         close, volume = close.iloc[:-1], volume.iloc[:-1]
     # Special sessions and late data leave days that only a few stocks have.
     traded = close.notna().sum(axis=1)
