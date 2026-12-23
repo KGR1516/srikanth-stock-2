@@ -1,7 +1,6 @@
 """Builds the daily 5-sheet Excel report."""
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -9,6 +8,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from config import settings
+from src.utils import session as market
 from src.utils.logger import log
 
 _ACTION_FILL = {
@@ -20,17 +20,6 @@ _ACTION_FILL = {
 }
 _HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
-
-
-def _session_label() -> str:
-    """Classify the current run by IST market-session time."""
-    from datetime import timezone, timedelta
-    ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
-    if ist.hour < 9 or (ist.hour == 9 and ist.minute < 15):
-        return "Pre-Market"
-    if ist.hour < 15 or (ist.hour == 15 and ist.minute < 30):
-        return "Mid-Session"
-    return "Post-Close"
 
 
 def _trade_levels(row: pd.Series) -> dict:
@@ -78,8 +67,9 @@ def _color_actions(ws, action_col_idx: int):
 def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
     out_dir = Path(out_dir or settings.OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y-%m-%d")
-    session = _session_label()
+    now = market.now_ist()
+    stamp = now.strftime("%Y-%m-%d")
+    session = market.session_label(now)
     path = out_dir / f"breakout_scan_{stamp}_{session}.xlsx"
 
     master_cols = [
@@ -90,7 +80,7 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
         "rel_strength", "follow_through",
         "setup_type", "live_status", "final_score", "action", "position_size",
         "sector", "market_cap", "pe_ratio", "roe", "debt_to_equity", "earnings_growth",
-        "fundamental_bonus",
+        "fundamental_bonus", "bar_date",
     ]
     master = df[[c for c in master_cols if c in df.columns]].copy()
 
@@ -109,6 +99,7 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
 
     comp_cols = ["true_rank", "symbol", "entry_checks", "trend_alignment", "momentum",
                  "rsi_health", "proximity", "liquidity", "live_score", "volume",
+                 "relative_strength", "confluence", "fundamental_bonus",
                  "penalty", "final_score"]
     breakdown = df[[c for c in comp_cols if c in df.columns]].copy()
 
@@ -135,10 +126,13 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
     if fundamental_cols_present:
         has_fundamentals = df[fundamental_cols_present].notna().any(axis=1)
     else:
-        has_fundamentals = pd.Series([False] * len(df), index=df.index)
+        has_fundamentals = pd.Series(False, index=df.index, dtype=bool)
     top_picks_cols = (["true_rank", "symbol", "action", "final_score", "close",
                        "follow_through", "adx", "macd_hist"] + fundamental_cols_present)
-    top_picks = df[has_fundamentals][[c for c in top_picks_cols if c in df.columns]].copy()
+    # A failed fundamentals download must not read as "no candidates".
+    has_any = bool(has_fundamentals.any())
+    picks_from = df[has_fundamentals] if has_any else actionable
+    top_picks = picks_from[[c for c in top_picks_cols if c in df.columns]].copy()
     top_picks = top_picks.sort_values("final_score", ascending=False).head(settings.TOP_PICKS_N)
 
     counts = df["action"].value_counts().to_dict()
@@ -147,6 +141,7 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
             "Scan date", "Total screened",
             "BUY NOW", "BUY", "WATCH", "AVOID", "SKIP",
             "Top symbol", "Top score", "Scan session", "Top picks",
+            "Prices as of", "Price warning", "Fundamentals",
         ],
         "Value": [
             stamp, len(df),
@@ -156,6 +151,8 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
             df.iloc[0]["symbol"] if len(df) else "-",
             df.iloc[0]["final_score"] if len(df) else "-",
             session, len(top_picks),
+            str(market.price_date(df) or "-"), market.stale_note(df, now),
+            "Available" if has_any else "Unavailable",
         ],
     })
 

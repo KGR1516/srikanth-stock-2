@@ -4,7 +4,7 @@ Primary engine: TA-Lib (github.com/TA-Lib/ta-lib-python) — the fast, C-backed
 reference implementation.
 Secondary engine: pandas-ta-classic (github.com/xgboosted/pandas-ta-classic) —
 a pure-Python/pandas implementation. Used as the primary implementation for
-indicators TA-Lib doesn't cover at all (vwap, supertrend), and as a fallback
+indicators TA-Lib doesn't cover at all (supertrend), and as a fallback
 for the rest if TA-Lib isn't installed (e.g. its C library isn't available
 on the host).
 Fallback: the original hand-rolled pandas/numpy math that shipped with this
@@ -22,7 +22,7 @@ import pandas as pd
 from src.utils.logger import log
 
 # _talib and _pta are imported independently of each other -- some
-# indicators (vwap, supertrend) have no TA-Lib equivalent at all, so _pta
+# indicators (supertrend) have no TA-Lib equivalent at all, so _pta
 # must be available even on a host where TA-Lib imports successfully.
 try:
     import talib as _talib
@@ -300,20 +300,17 @@ def obv(close: pd.Series, volume: pd.Series) -> pd.Series:
 
 
 # -------------------------------------------------------------------- VWAP
-def vwap(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series) -> pd.Series:
-    """Volume Weighted Average Price (cumulative, session-agnostic).
+def vwap(
+    high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series, window: int = 20
+) -> pd.Series:
+    """Rolling volume-weighted average price over the last `window` bars.
 
-    No TA-Lib equivalent (VWAP isn't part of TA-Lib) — tries pandas-ta-classic
-    first, then falls back to the original hand-rolled calculation.
+    Hand-rolled on purpose: pandas-ta-classic restarts its VWAP every day, so on
+    daily bars it only returns that day's (high + low + close) / 3.
     """
-    if _pta is not None:
-        out = _pta.vwap(high, low, close, volume)
-        if out is not None:
-            return out.reindex(close.index)
     typical_price = (high + low + close) / 3
-    cum_vol = volume.cumsum()
-    cum_vol_price = (typical_price * volume).cumsum()
-    return cum_vol_price / cum_vol.replace(0, np.nan)
+    traded = (typical_price * volume).rolling(window).sum()
+    return traded / volume.rolling(window).sum().replace(0, np.nan)
 
 
 # --------------------------------------------------------------- Supertrend

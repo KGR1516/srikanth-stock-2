@@ -20,7 +20,7 @@ from io import StringIO
 
 from config import settings
 from src.utils.logger import log
-from src.utils import indicators
+from src.utils import indicators, session
 
 _FALLBACK_UNIVERSE = [
     "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "ITC",
@@ -164,6 +164,9 @@ def fetch_fundamentals(symbols: list[str]) -> pd.DataFrame:
         futures = {pool.submit(_fetch_fundamentals_one, s): s for s in symbols}
         for fut in as_completed(futures):
             rows.append(fut.result())
+    failed = sum(len(r) == 1 for r in rows)  # only 'symbol' came back
+    if failed:
+        log.warning(f"Fundamentals unavailable for {failed}/{len(rows)} candidates")
     return pd.DataFrame(rows)
 
 @lru_cache(maxsize=1)
@@ -244,7 +247,9 @@ def _fetch_one(symbol: str) -> dict | None:
     stoch_k, _stoch_d = indicators.stochastic(df["High"], df["Low"], close)
     stoch_k_val = round(float(stoch_k.iloc[-1]), 1) if pd.notna(stoch_k.iloc[-1]) else None
 
-    vwap_series = indicators.vwap(df["High"], df["Low"], close, df["Volume"])
+    vwap_series = indicators.vwap(
+        df["High"], df["Low"], close, df["Volume"], settings.VWAP_WINDOW
+    )
     vwap_val = float(vwap_series.iloc[-1]) if pd.notna(vwap_series.iloc[-1]) else None
     vwap_dist_pct = round((last - vwap_val) / vwap_val * 100, 2) if vwap_val else None
 
@@ -288,6 +293,7 @@ def _fetch_one(symbol: str) -> dict | None:
 
     return {
         "symbol": symbol,
+        "bar_date": df.index[-1].date().isoformat(),
         "close": round(float(last), 2),
         "prev_close": round(float(close.iloc[-2]), 2),
         "breakout_level": round(breakout_level, 2),
@@ -332,4 +338,7 @@ def fetch_market_data(symbols: list[str] | None = None) -> pd.DataFrame:
 
     df = pd.DataFrame(rows)
     log.info(f"Got usable data for {len(df)}/{len(symbols)} symbols")
+    note = session.stale_note(df)
+    if note:
+        log.warning(note)
     return df

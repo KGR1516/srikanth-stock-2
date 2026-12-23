@@ -72,7 +72,7 @@ def detect_breakouts(df: pd.DataFrame) -> pd.DataFrame:
     df["live_status"] = df.apply(_live_status, axis=1)
 
     # basic entry gate flags (used later by the scorer's 4-check rule)
-    df["near_level"] = df["pct_above"] <= settings.MAX_PCT_ABOVE
+    df["near_level"] = df["pct_above"].abs() <= settings.MAX_PCT_ABOVE
     df["rsi_ok"] = df["rsi"] < settings.MAX_RSI
     df["liquid"] = df["turnover_cr"] >= settings.MIN_TURNOVER_CR
     df["not_penny"] = df["close"] >= settings.MIN_PRICE

@@ -22,16 +22,31 @@ def find_latest_report(pattern):
     return Path(matches[-1]) if matches else None
 
 
-def _top_picks_text(attachment):
+def _summary(attachment):
+    """The report's 'Summary' sheet as {metric: text}; empty if it can't be read."""
+    try:
+        import pandas as pd
+        df = pd.read_excel(attachment, sheet_name="Summary", dtype=str).fillna("")
+    except Exception:
+        return {}
+    return dict(zip(df["Metric"], df["Value"]))
+
+
+def _top_picks_text(attachment, summary):
     """Best-effort plain-text summary of the 'Top Picks' sheet for the email body."""
     try:
         import pandas as pd
         df = pd.read_excel(attachment, sheet_name="Top Picks")
     except Exception:
         return ""
+    no_fundamentals = summary.get("Fundamentals") == "Unavailable"
     if df.empty:
-        return "No qualifying breakout candidates today (technical + fundamental filters)."
-    lines = ["Top Picks (technical + fundamental):", ""]
+        return "No stock was rated BUY in this scan."
+    if no_fundamentals:
+        lines = ["Company fundamentals could not be downloaded, so these BUY-rated "
+                 "stocks are ranked on technicals only:", ""]
+    else:
+        lines = ["Top Picks (technical + fundamental):", ""]
     for _, r in df.head(10).iterrows():
         rank = r.get("true_rank", "-")
         lines.append(
@@ -55,14 +70,19 @@ def _session_label():
 def build_message(sender, recipient, attachment):
     msg = EmailMessage()
     status = "report attached" if attachment and attachment.exists() else "no report generated"
-    session = _session_label()
-    msg["Subject"] = f"Breakout Scanner [{session}] - {status}"
+    summary = _summary(attachment) if attachment and attachment.exists() else {}
+    session = summary.get("Scan session") or _session_label()
+    warning = summary.get("Price warning", "")
+    flag = "OLD PRICES - " if warning else ""
+    msg["Subject"] = f"Breakout Scanner [{session}] - {flag}{status}"
     msg["From"] = sender
     msg["To"] = recipient
 
     if attachment and attachment.exists():
-        top_text = _top_picks_text(attachment)
-        body = ((top_text + "\n\n") if top_text else "") + (
+        top_text = _top_picks_text(attachment, summary)
+        prices = f"WARNING: {warning}\n\n" if warning else (
+            f"Prices as of {summary['Prices as of']}\n\n" if summary.get("Prices as of") else "")
+        body = prices + ((top_text + "\n\n") if top_text else "") + (
             "Full details in the attached Excel report.\n\n"
             "Educational tool only. Not investment advice."
         )
