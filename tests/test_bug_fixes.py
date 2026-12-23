@@ -101,13 +101,19 @@ def test_stale_note_only_when_prices_are_behind():
     assert session.stale_note(pd.DataFrame(), ist("2026-10-09T20:00")) == ""
 
 
-def test_signals_never_cross_a_wrong_split_adjustment():
+@pytest.mark.parametrize("ratio, move, kept", [
+    (20.0, 1.195, 60),    # Bosch, 23 Dec 2026: a real 19% rise on the day of a 20-for-1 split and bonus
+    (1.5, 1 / 1.5, 20),   # a 1:2 bonus Yahoo did not adjust for
+    (1.5, 1.5, 20),       # the same bonus adjusted twice
+    (1.5, 0.93, 60),      # a normal fall on a correctly adjusted bonus day
+    (0.0, 0.7, 60),       # a crash without any split is real
+    (0.0, 0.2, 20),       # impossible under NSE price bands, so a missed split
+])
+def test_only_wrong_split_adjustments_are_dropped(ratio, move, kept):
     days = pd.bdate_range(end="2026-12-23", periods=60)
-    bars = pd.DataFrame({"Close": [50.0] * 59 + [60.0], "Stock Splits": [0.0] * 59 + [20.0]}, days)
-    assert len(nse_fetcher._after_wrong_split(bars)) == 1  # +20% on the split day is not a real move
-    assert len(nse_fetcher._after_wrong_split(bars.assign(**{"Stock Splits": 0.0}))) == 60  # news, not a split
-    halved = pd.DataFrame({"Close": [100.0] * 40 + [20.0] * 20}, days)
-    assert len(nse_fetcher._after_wrong_split(halved)) == 20
+    bars = pd.DataFrame({"Close": [50.0] * 40 + [50.0 * move] * 20, "Stock Splits": 0.0}, days)
+    bars.iloc[40, 1] = ratio
+    assert len(nse_fetcher._after_wrong_split(bars)) == kept
 
 
 def test_password_is_sent_only_after_gmail_proves_its_identity(monkeypatch, tmp_path):
@@ -145,7 +151,7 @@ def test_password_is_sent_only_after_gmail_proves_its_identity(monkeypatch, tmp_
 @pytest.fixture
 def scan(monkeypatch, tmp_path):
     """Run the real pipeline on generated bars; return (scored, sheets, email)."""
-    def run(now, last_bar, info=FUNDAMENTALS, volume=5e6, blank_last=False, busy=None):
+    def run(now, last_bar, info=FUNDAMENTALS, volume=5e6, blank_last=False, busy=None, paid=1.0):
         days = pd.bdate_range(end=last_bar, periods=260, tz="Asia/Kolkata")
 
         class Ticker:
@@ -158,7 +164,7 @@ def scan(monkeypatch, tmp_path):
                 noise = np.random.default_rng(self.seed).normal(0.002, 0.01, len(days))
                 close = pd.Series(200 * np.exp(noise.cumsum()), days)
                 bars = pd.DataFrame({"Open": close, "High": close * 1.01, "Low": close * 0.99,
-                                     "Close": close, "Volume": volume})
+                                     "Close": close, "Adj Close": close * paid, "Volume": volume})
                 if blank_last:
                     bars.iloc[-1] = np.nan
                 return bars
@@ -228,6 +234,15 @@ def test_missing_stocks_are_reported_when_they_never_arrive(scan):
     df, _, subject, body = scan("2026-12-22T22:32", "2026-12-22", busy=lambda name: name in ("SYM4.NS", "SYM5.NS"))
     assert len(df) == 10 and "INCOMPLETE" in subject
     assert "WARNING: Yahoo gave no prices for 2 of 12 stocks, so this scan is incomplete." in body
+
+
+def test_tested_signals_use_dividend_adjusted_prices_like_the_test(scan, monkeypatch):
+    seen = []
+    real = nse_fetcher.technical.latest
+    monkeypatch.setattr(nse_fetcher.technical, "latest", lambda bars: seen.append(bars) or real(bars))
+    df, *_ = scan("2026-12-22T22:32", "2026-12-22", paid=0.9)
+    lasts = sorted(bars["Close"].iloc[-1] for bars in seen)
+    assert lasts == pytest.approx(sorted(df.close * 0.9), rel=1e-4)  # the report still shows traded prices
 
 
 def test_missing_nifty_prices_are_neutral_not_zero(scan):

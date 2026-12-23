@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from functools import lru_cache
 
+import numpy as np
 import pandas as pd
 import requests
 from io import StringIO
@@ -179,17 +180,28 @@ def _nifty_lookback_return() -> float | None:
     return None
 
 
+def wrong_split_moves(step, ratio):
+    """Where a day-to-day price ratio near a split or bonus shows a wrong adjustment.
+
+    Prices left unadjusted move by about 1/ratio, and prices adjusted twice by about ratio.
+    So a move is wrong only if it is nearer to those than to no move at all. Large real
+    moves are kept: Bosch rose 19% on the day it became 20 shares for 1.
+    """
+    limit = np.maximum(0.5 * np.log(ratio.where(ratio > 0)).abs(), 0.18)
+    return np.log(step).abs() > limit
+
+
 def _after_wrong_split(df: pd.DataFrame) -> pd.DataFrame:
     """Bars after the last split or bonus that Yahoo adjusted wrongly; all bars if there is none.
 
-    A wrong adjustment shows as a large move on the day of the split, or a halving or doubling
-    that NSE price bands would not allow. Signals across that day would be false.
+    A halving or doubling in one day is also wrong, as NSE price bands would not allow it.
+    Signals across such a day would be false.
     """
     step = df["Close"] / df["Close"].shift()
     wrong = (step < 0.5) | (step > 2)
     if "Stock Splits" in df.columns:
-        near = (df["Stock Splits"].fillna(0) > 0).astype(float).rolling(3, center=True, min_periods=1).max() > 0
-        wrong |= near & ((step - 1).abs() > 0.15)
+        splits = df["Stock Splits"]
+        wrong |= wrong_split_moves(step, splits.where(splits > 0).rolling(3, center=True, min_periods=1).max())
     return df.loc[wrong[wrong].index[-1]:] if wrong.any() else df
 
 
@@ -257,9 +269,12 @@ def _fetch_one(symbol: str) -> dict | None:
     breakout_level = float(lookback["Close"].max())
 
     turnover_cr = float(last * df["Volume"].iloc[-1]) / 1e7  # ₹ crore
-    # Inputs of the tested day-to-day score; it needs a year of history, as in the test.
+    # Inputs of the tested day-to-day score. As in the test, they need a year of history and
+    # use prices adjusted for dividends; everything else in the scan uses traded prices.
     tested = len(df) > 252
-    avg_turnover = float((close * df["Volume"]).tail(126).mean()) if tested else None
+    paid = df["Adj Close"] / close if "Adj Close" in df.columns else 1.0
+    bars = df[["Open", "High", "Low", "Close"]].mul(paid, axis=0).assign(Volume=df["Volume"])
+    avg_turnover = float((bars["Close"] * bars["Volume"]).tail(126).mean()) if tested else None
 
     # Full pandas-ta-classic catalogue (~370 columns) reduced to a directional
     # consensus. This is the expensive step in the scan, so it is skipped for
@@ -312,7 +327,7 @@ def _fetch_one(symbol: str) -> dict | None:
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
         "rel_strength": rel_strength,
         "avg_turnover": avg_turnover,
-        "signals": technical.latest(df) if tested else {},
+        "signals": technical.latest(bars) if tested else {},
     }
 
 
