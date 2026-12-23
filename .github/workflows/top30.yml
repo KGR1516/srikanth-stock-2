@@ -7,7 +7,8 @@ on:
   pull_request:            # trial run on changes to this feature; never emails
     paths:
       - 'src/leaders/**'
-      - 'tests/test_leaders.py'
+      - 'src/factors/**'
+      - 'tests/**'
       - '.github/workflows/top30.yml'
 
 permissions:
@@ -33,6 +34,10 @@ jobs:
       - name: Build the Top 30 (trial, no email)
         if: github.event_name == 'pull_request'
         run: python -m src.leaders
+
+      - name: Factor study (trial)
+        if: github.event_name == 'pull_request'
+        run: python -m src.factors
 
       - name: Build and email the Top 30
         if: github.event_name != 'pull_request'

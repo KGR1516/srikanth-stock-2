@@ -22,7 +22,8 @@ MIN_COVERAGE = 0.8  # of index members; below this Yahoo has failed and a list w
 @click.option("--email", is_flag=True, help="Email the report as well.")
 def main(email: bool) -> None:
     members = data.index_members()
-    close, volume = data.price_history([*members.index, *data.listed_symbols()])
+    prices = data.price_history([*members.index, *data.listed_symbols()])
+    close, volume = prices["Close"], prices["Volume"]
     found = members.index.isin(close.columns).mean()
     if found < MIN_COVERAGE:
         raise SystemExit(f"Prices found for only {found:.0%} of index stocks; no report written")

@@ -85,19 +85,19 @@ def test_size_groups_follow_traded_value():
 def frames(values, end):
     days = pd.bdate_range(end=end, periods=len(values), tz="Asia/Kolkata")
     close = pd.DataFrame({"A": values, "B": 10.0, "C": 10.0}, days)
-    return close, close * 0 + 1000
+    return {"Close": close, "Volume": close * 0 + 1000}
 
 
 @pytest.mark.parametrize("now, last", [("2026-12-22T11:00", "2026-12-21"), ("2026-12-22T18:00", "2026-12-22")])
 def test_unfinished_session_is_left_out(now, last):
     now = datetime.fromisoformat(now).replace(tzinfo=session.IST)
-    close, volume = data.clean(*frames([10.0] * 30, "2026-12-22"), now=now)
-    assert str(close.index[-1].date()) == last and len(volume) == len(close)
+    prices = data.clean(frames([10.0] * 30, "2026-12-22"), now=now)
+    assert str(prices["Close"].index[-1].date()) == last and len(prices["Volume"]) == len(prices["Close"])
 
 
 def test_history_before_an_unadjusted_split_is_dropped():
     now = datetime(2026, 12, 22, 18, tzinfo=session.IST)
-    close, _ = data.clean(*frames([100.0] * 20 + [20.0] * 10, "2026-12-22"), now=now)
+    close = data.clean(frames([100.0] * 20 + [20.0] * 10, "2026-12-22"), now=now)["Close"]
     assert close["A"].isna().sum() == 20 and close["A"].dropna().eq(20).all()
     assert close["B"].notna().all()
 

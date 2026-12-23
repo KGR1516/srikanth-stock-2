@@ -66,10 +66,11 @@ def _download(symbols: list[str], start: str) -> pd.DataFrame:
                        progress=False, threads=True, timeout=30)
 
 
-def price_history(symbols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Daily (close, volume), one column per symbol, adjusted for splits and dividends."""
+def price_history(symbols: list[str], fields: tuple[str, ...] = ("Close", "Volume")) -> dict[str, pd.DataFrame]:
+    """Daily table per field, one column per symbol, adjusted for splits and dividends."""
     start = f"{session.now_ist() - timedelta(days=int(365.25 * HISTORY_YEARS)):%Y-%m-%d}"
-    closes, volumes, todo = {}, {}, list(dict.fromkeys(symbols))
+    parts = {f: {} for f in fields}
+    todo = list(dict.fromkeys(symbols))
     for attempt in range(3):  # Yahoo drops some symbols when it is busy, so ask again
         for i in range(0, len(todo), BATCH):
             try:
@@ -78,38 +79,41 @@ def price_history(symbols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
                 log.warning(f"Price batch {i // BATCH + 1} failed: {e}")
                 continue
             for sym in todo[i:i + BATCH]:
-                col = ("Close", sym + settings.YF_SUFFIX)
-                if col in raw.columns and raw[col].notna().any():
-                    closes[sym] = raw[col].astype("float32")
-                    volumes[sym] = raw[("Volume", col[1])].astype("float32")
-        todo = [s for s in todo if s not in closes]
-        log.info(f"Price history: {len(closes)} stocks, {len(todo)} missing")
-        if not todo or not closes:
+                ticker = sym + settings.YF_SUFFIX
+                if ("Close", ticker) in raw.columns and raw[("Close", ticker)].notna().any():
+                    for f in fields:
+                        parts[f][sym] = raw[(f, ticker)].astype("float32")
+        todo = [s for s in todo if s not in parts["Close"]]
+        log.info(f"Price history: {len(parts['Close'])} stocks, {len(todo)} missing")
+        if not todo or not parts["Close"]:
             break
         if attempt < 2:
             time.sleep(20)
-    if not closes:
+    if not parts["Close"]:
         raise RuntimeError("Yahoo returned no price history")
-    return clean(pd.DataFrame(closes).sort_index(), pd.DataFrame(volumes).sort_index())
+    return clean({f: pd.DataFrame(p).sort_index() for f, p in parts.items()})
 
 
-def clean(close: pd.DataFrame, volume: pd.DataFrame, now: datetime | None = None):
+def clean(prices: dict[str, pd.DataFrame], now: datetime | None = None) -> dict[str, pd.DataFrame]:
     """Remove an unfinished session, near-empty days and unadjusted split history."""
     now = now or session.now_ist()
-    close.index = pd.DatetimeIndex(close.index).tz_localize(None).normalize()
-    volume.index = close.index
-    if close.index[-1].date() == now.date() and now.time() < session.SETTLED:
-        close, volume = close.iloc[:-1], volume.iloc[:-1]
+    days = pd.DatetimeIndex(prices["Close"].index).tz_localize(None).normalize()
+    close = prices["Close"].set_axis(days)
     # Special sessions and late data leave days that only a few stocks have.
     traded = close.notna().sum(axis=1)
-    full = traded >= 0.5 * traded.rolling(20, min_periods=1).median()
-    close, volume = close[full], volume[full]
+    keep = traded >= 0.5 * traded.rolling(20, min_periods=1).median()
+    if days[-1].date() == now.date() and now.time() < session.SETTLED:
+        keep.iloc[-1] = False
+    prices = {f: df.set_axis(days)[keep] for f, df in prices.items()}
     # NSE price bands rule out a one-day halving or doubling, so such a jump is a split
     # or bonus Yahoo has not adjusted for. Keep only the history after the last one.
-    step = close.ffill() / close.ffill().shift()
+    filled = prices["Close"].ffill()
+    step = filled / filled.shift()
     jump = (step < 0.5) | (step > 2.0)
     for sym in jump.columns[jump.any()]:
-        close.loc[close.index < jump.index[jump[sym]][-1], sym] = float("nan")
+        old = jump.index < jump.index[jump[sym]][-1]
+        for df in prices.values():
+            df.loc[old, sym] = float("nan")
     if jump.any().any():
         log.info(f"Shortened history of {int(jump.any().sum())} stocks with unadjusted price jumps")
-    return close, volume
+    return prices
