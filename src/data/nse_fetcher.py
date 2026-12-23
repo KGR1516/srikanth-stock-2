@@ -165,6 +165,20 @@ def _nifty_lookback_return() -> float:
         return 0.0
 
 
+def _after_wrong_split(df: pd.DataFrame) -> pd.DataFrame:
+    """Bars after the last split or bonus that Yahoo adjusted wrongly; all bars if there is none.
+
+    A wrong adjustment shows as a large move on the day of the split, or a halving or doubling
+    that NSE price bands would not allow. Signals across that day would be false.
+    """
+    step = df["Close"] / df["Close"].shift()
+    wrong = (step < 0.5) | (step > 2)
+    if "Stock Splits" in df.columns:
+        near = (df["Stock Splits"].fillna(0) > 0).astype(float).rolling(3, center=True, min_periods=1).max() > 0
+        wrong |= near & ((step - 1).abs() > 0.15)
+    return df.loc[wrong[wrong].index[-1]:] if wrong.any() else df
+
+
 def _fetch_one(symbol: str) -> dict | None:
     """Fetch history for a single symbol and compute the per-stock row."""
     import yfinance as yf
@@ -186,6 +200,10 @@ def _fetch_one(symbol: str) -> dict | None:
     df = df.dropna(subset=["Close", "Volume"])
     if len(df) < 20:
         log.debug(f"{symbol}: insufficient history after dropping NaN rows")
+        return None
+    df = _after_wrong_split(df)
+    if len(df) < 20:
+        log.warning(f"{symbol}: left out, its split or bonus is not adjusted correctly yet")
         return None
     close = df["Close"]
     last = close.iloc[-1]

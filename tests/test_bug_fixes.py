@@ -100,6 +100,15 @@ def test_stale_note_only_when_prices_are_behind():
     assert session.stale_note(pd.DataFrame(), ist("2026-10-09T20:00")) == ""
 
 
+def test_signals_never_cross_a_wrong_split_adjustment():
+    days = pd.bdate_range(end="2026-12-23", periods=60)
+    bars = pd.DataFrame({"Close": [50.0] * 59 + [60.0], "Stock Splits": [0.0] * 59 + [20.0]}, days)
+    assert len(nse_fetcher._after_wrong_split(bars)) == 1  # +20% on the split day is not a real move
+    assert len(nse_fetcher._after_wrong_split(bars.assign(**{"Stock Splits": 0.0}))) == 60  # news, not a split
+    halved = pd.DataFrame({"Close": [100.0] * 40 + [20.0] * 20}, days)
+    assert len(nse_fetcher._after_wrong_split(halved)) == 20
+
+
 # ----------------------------------------------------- whole scan, fake Yahoo
 @pytest.fixture
 def scan(monkeypatch, tmp_path):

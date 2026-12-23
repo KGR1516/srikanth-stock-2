@@ -36,8 +36,6 @@ def ratios(t: pd.DataFrame) -> pd.DataFrame:
         "Cash conversion": _over(t["operating_cash"], t["profit"]),
         "Accruals": (t["profit"] - t["operating_cash"]) / t["assets"],
     }, index=t.index)
-    swing = out["Profit growth"].rolling(3, min_periods=2).std()
-    out["Steady profit growth"] = -swing
     checks = pd.DataFrame({
         "profit": (t["profit"] > 0).where(t["profit"].notna()),
         "cash": (t["operating_cash"] > 0).where(t["operating_cash"].notna()),

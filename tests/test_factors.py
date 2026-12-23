@@ -114,6 +114,14 @@ def test_picks_use_the_tested_signals_and_their_direction(dips, found):
     assert day_signals.verdict({"combined": {}, "cost": 0.0025})[0] == "NOT SUPPORTED"
 
 
+@pytest.mark.parametrize("low, lead, word", [
+    (0.003, 0.005, "SUPPORTED"), (0.001, 0.004, "WEAK"), (0.0006, 0.0023, "REAL BUT TOO SMALL"),
+    (-0.001, 0.0023, "NOT SUPPORTED")])
+def test_verdict_counts_costs(low, lead, word):
+    row = {"dates": 247, "lead": lead, "lead_low": low, "lead_high": 0.01, "beat": 0.52}
+    assert day_signals.verdict({"cost": 0.0025, "combined": {HOLD: {"odds": {"All 30": row}}}})[0] == word
+
+
 def test_saved_results_are_complete_and_readable(found, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "DAY_SIGNALS", tmp_path / "day_signals.json")
     assert day_signals.evidence() is None

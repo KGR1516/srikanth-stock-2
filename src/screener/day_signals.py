@@ -34,6 +34,8 @@ def verdict(found: dict) -> tuple[str, str]:
         word, meaning = "SUPPORTED", "That lead is larger than luck and costs."
     elif row["lead"] > cost:
         word, meaning = "WEAK", "Costs are covered on average, but the range is too wide to rule out luck."
+    elif row["lead_low"] > 0:
+        word, meaning = "REAL BUT TOO SMALL", "The lead is probably real, but trading costs use it up."
     else:
         word, meaning = "NOT SUPPORTED", "That does not cover the cost of trading."
     return word, (
