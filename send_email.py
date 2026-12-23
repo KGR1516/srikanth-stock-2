@@ -68,8 +68,8 @@ def _tested_picks_text(attachment, summary):
         return ""
     lines = [f"TESTED DAY-TO-DAY PICKS: {summary.get('Tested picks', '')}", summary.get("Tested picks verdict", "")]
     if "Symbol" in df.columns:
-        for size, group in df.groupby("Size", sort=False):
-            lines += ["", f"{size} caps:"]
+        for name, group in df.groupby("Group", sort=False):
+            lines += ["", f"{name}:"]
             for _, r in group.iterrows():
                 checks = r.get("Company checks passed")
                 lines.append(f"{r['Rank']}. {r['Symbol']} close={r['Close']}"

@@ -167,6 +167,17 @@ def test_blank_latest_bar_is_reported_as_old_prices(scan):
     assert "WARNING: Prices are from Fri 09 Oct 2026, not Mon 12 Oct 2026" in body
 
 
+def test_tested_picks_are_grouped_by_trading_not_called_caps(monkeypatch, tmp_path):
+    picks = pd.DataFrame({"symbol": ["A", "B"], "size": ["Large", "Small"], "day_rank": [1, 1], "day_score": [0.9, 0.8],
+                          "close": [10.0, 20.0], "action": ["BUY", None]})
+    sheet = excel_generator._picks_sheet(picks)
+    assert sheet["Group"].tolist() == ["100 most-traded stocks", "Next 250 by trading"]
+    path = tmp_path / "r.xlsx"
+    sheet.to_excel(path, sheet_name="Tested Picks", index=False)
+    text = send_email._tested_picks_text(path, {"Tested picks": "WEAK"})
+    assert "Next 250 by trading:\n1. B close=20.0" in text and "caps" not in text
+
+
 def test_failed_fundamentals_download_still_lists_the_buys(scan):
     df, sheets, _, body = scan("2026-12-22T22:32", "2026-12-22", info=None)
     buys = df[df.action.isin(["BUY NOW", "BUY"])].symbol.tolist()

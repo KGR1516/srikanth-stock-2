@@ -84,7 +84,7 @@ def _picks_sheet(picks: pd.DataFrame) -> pd.DataFrame:
     if picks is None or picks.empty:
         return pd.DataFrame({"Note": ["No tested picks for this scan."]})
     out = pd.DataFrame({
-        "Size": picks["size"], "Rank": picks["day_rank"], "Symbol": picks["symbol"], "Close": picks["close"],
+        "Group": picks["size"].map(day_signals.GROUP_NAMES), "Rank": picks["day_rank"], "Symbol": picks["symbol"], "Close": picks["close"],
         "Tested score %": (picks["day_score"].astype(float) * 100).round(1),
         "Breakout rating": picks["action"].fillna("Not screened")})
     if "figures_check" in picks.columns:

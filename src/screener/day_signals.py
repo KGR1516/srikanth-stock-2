@@ -14,6 +14,8 @@ from src.factors import study
 from src.utils.logger import log
 
 HOLD = study.DAY_TO_DAY.main_hold
+# The groups are by rupees traded, not company value, so the report must not call them caps.
+GROUP_NAMES = {"Large": "100 most-traded stocks", "Mid": "Next 150 by trading", "Small": "Next 250 by trading"}
 
 
 def evidence() -> dict | None:
@@ -39,7 +41,7 @@ def verdict(found: dict) -> tuple[str, str]:
     else:
         word, meaning = "NOT SUPPORTED", "That does not cover the cost of trading."
     return word, (
-        f"In {row['dates']:.0f} past weeks the signals had not seen, the 10 best of each size returned "
+        f"In {row['dates']:.0f} past weeks the signals had not seen, the 10 best of each group returned "
         f"{row['lead'] * 100:+.2f}% against typical stocks over {HOLD}, before about {cost * 100:.2f}% of costs "
         f"(95% range {row['lead_low'] * 100:+.2f}% to {row['lead_high'] * 100:+.2f}%). {meaning} "
         f"{row['beat'] * 100:.0f}% of the picks beat a typical stock; luck is 50%.")
