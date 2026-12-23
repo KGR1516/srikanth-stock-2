@@ -49,11 +49,13 @@ def _top_picks_text(attachment, summary):
         lines = ["Top Picks (technical + fundamental):", ""]
     for _, r in df.head(10).iterrows():
         rank = r.get("true_rank", "-")
-        lines.append(
-            f"{rank}. {r.get('symbol', '')} [{r.get('action', '')}] "
-            f"close={r.get('close', '-')} score={r.get('final_score', '-')} "
-            f"sector={r.get('sector', '-')} PE={r.get('pe_ratio', '-')} ROE={r.get('roe', '-')}"
-        )
+        line = (f"{rank}. {r.get('symbol', '')} [{r.get('action', '')}] "
+                f"close={r.get('close', '-')} score={r.get('final_score', '-')}")
+        if isinstance(r.get("checks_passed"), str):
+            failed = r.get("checks_failed")
+            line += (f" {r.get('sector')}, company checks passed: {r['checks_passed']}"
+                     + (f" (failed: {failed})" if isinstance(failed, str) else ""))
+        lines.append(line)
     return "\n".join(lines)
 
 

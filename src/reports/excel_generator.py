@@ -8,6 +8,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from config import settings
+from src.data.figures import FIGURES
 from src.utils import session as market
 from src.utils.logger import log
 
@@ -64,6 +65,18 @@ def _color_actions(ws, action_col_idx: int):
             ws.cell(row=r, column=action_col_idx).fill = PatternFill("solid", fgColor=fill)
 
 
+def _fundamentals_sheet(df: pd.DataFrame) -> pd.DataFrame:
+    """Every company figure for the stocks they were fetched for, with readable headings."""
+    if "figures_check" not in df.columns:
+        return pd.DataFrame({"Note": ["Company figures could not be downloaded for this scan."]})
+    rows = df[df["figures_check"].notna()]
+    out = rows[["true_rank", "symbol", "action", "sector", "checks_passed", "checks_failed", "figures_check"]].copy()
+    out.columns = ["Rank", "Symbol", "Rating", "Sector", "Checks passed", "Checks failed", "Data check"]
+    for column, (heading, _) in FIGURES.items():
+        out[heading] = (rows[column] * (100 if "%" in heading else 1)).astype(float).round(2)
+    return out
+
+
 def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
     out_dir = Path(out_dir or settings.OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -80,7 +93,7 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
         "rel_strength", "follow_through",
         "setup_type", "live_status", "final_score", "action", "position_size",
         "sector", "market_cap", "pe_ratio", "roe", "debt_to_equity", "earnings_growth",
-        "fundamental_bonus", "bar_date",
+        "fundamental_bonus", "checks_passed", "checks_failed", "figures_check", "bar_date",
     ]
     master = df[[c for c in master_cols if c in df.columns]].copy()
 
@@ -128,7 +141,8 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
     else:
         has_fundamentals = pd.Series(False, index=df.index, dtype=bool)
     top_picks_cols = (["true_rank", "symbol", "action", "final_score", "close",
-                       "follow_through", "adx", "macd_hist"] + fundamental_cols_present)
+                       "follow_through", "adx", "macd_hist"] + fundamental_cols_present
+                      + ["checks_passed", "checks_failed"])
     # A failed fundamentals download must not read as "no candidates".
     has_any = bool(has_fundamentals.any())
     picks_from = df[has_fundamentals] if has_any else actionable
@@ -165,6 +179,8 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
             columns=["symbol", "action", "entry", "stop", "target1", "target2"]),
             "Actionable Trades")
         _write_df(writer, top_picks if not top_picks.empty else pd.DataFrame(columns=top_picks_cols), "Top Picks")
+        ws_figures = _write_df(writer, _fundamentals_sheet(df), "Fundamentals")
+        ws_figures.freeze_panes = "C2"
         _write_df(writer, breakdown, "Score Breakdown")
         _write_df(writer, checklist, "Pre-Market Checklist")
         _write_df(writer, summary, "Summary")

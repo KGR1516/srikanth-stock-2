@@ -154,8 +154,8 @@ def faked(monkeypatch, tmp_path, trending):
     # Mid-session on the 23rd: the 22nd is the latest finished day, so no old-price warning.
     monkeypatch.setattr(session, "now_ist", lambda: datetime(2026, 12, 23, 11, tzinfo=session.IST))
     monkeypatch.setattr(settings, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(nse_fetcher, "_fetch_fundamentals_one", lambda s: {
-        "symbol": s, "sector": "x", "industry": "y", "earnings_growth": 0.3, "revenue_growth": 0.1})
+    monkeypatch.setattr(nse_fetcher, "fetch_fundamentals", lambda prices: pd.DataFrame({
+        "symbol": prices.index, "sector": "x", "industry": "y", "earnings_growth": 0.3, "revenue_growth": 0.1}))
     return tmp_path, missing
 
 

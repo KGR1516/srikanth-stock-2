@@ -12,14 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import send_email
 from config import settings
 from src import main
-from src.data import nse_fetcher
+from src.data import company, nse_fetcher
 from src.reports import excel_generator
 from src.scorer import true_quality
 from src.screener import breakout_engine
 from src.utils import indicators, session
 
 FUNDAMENTALS = {
-    "sector": "Healthcare", "returnOnEquity": 0.25, "debtToEquity": 10.0,
+    "sector": "Healthcare", "returnOnEquity": 0.25, "debtToEquity": 10.0, "marketCap": 1e11,
     "earningsGrowth": 0.3, "trailingPE": 20.0, "profitMargins": 0.1,
 }
 
@@ -125,10 +125,15 @@ def scan(monkeypatch, tmp_path):
                     raise RuntimeError("Too Many Requests")
                 return info
 
+            def get_income_stmt(self, freq):
+                raise RuntimeError("no accounts in this test")
+
         import yfinance
         monkeypatch.setattr(yfinance, "Ticker", Ticker)
         monkeypatch.setattr(settings, "OUTPUT_DIR", tmp_path)
         monkeypatch.setattr(settings, "USE_ALL_INDICATORS", False)
+        monkeypatch.setattr(settings, "COMPANY_CACHE", tmp_path / "company.json")
+        monkeypatch.setattr(company.time, "sleep", lambda _: None)
         monkeypatch.setattr(session, "now_ist", lambda: ist(now))
         nse_fetcher._nifty_lookback_return.cache_clear()
         df, path = main.run_scan([f"SYM{i}" for i in range(12)])

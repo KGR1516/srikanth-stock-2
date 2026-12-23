@@ -38,7 +38,7 @@ def main(email: bool) -> None:
     perf = reasons.performance(close[held])
     industries = reasons.industry_strength(perf, members)
     picks = report.pick(close[held], volume[held], members, rule)
-    table = report.describe(picks, perf, industries, nse_fetcher.fetch_fundamentals(list(picks.index)))
+    table = report.describe(picks, perf, industries, nse_fetcher.fetch_fundamentals(perf.loc[picks.index, "price"]))
 
     as_of = f"{close.index[-1]:%Y-%m-%d}"
     note = session.stale_note(pd.DataFrame({"bar_date": [as_of]}), ready=session.SETTLED)

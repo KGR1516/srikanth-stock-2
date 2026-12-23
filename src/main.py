@@ -24,8 +24,9 @@ def run_scan(symbols: list[str] | None = None) -> "tuple":
     screened = breakout_engine.screen(detected)
     scored = true_quality.score(screened)
 
-    candidates = scored.head(settings.FUNDAMENTALS_TOP_N)["symbol"].tolist()
-    fundamentals = nse_fetcher.fetch_fundamentals(candidates)
+    # The best-ranked stocks plus anything rated BUY, so no BUY goes without a check.
+    wanted = (scored["true_rank"] <= settings.FUNDAMENTALS_TOP_N) | scored["action"].isin(["BUY NOW", "BUY"])
+    fundamentals = nse_fetcher.fetch_fundamentals(scored[wanted].set_index("symbol")["close"])
     if not fundamentals.empty:
         scored = scored.merge(fundamentals, on="symbol", how="left")
         scored = true_quality.apply_fundamental_adjustment(scored)

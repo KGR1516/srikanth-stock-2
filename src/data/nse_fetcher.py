@@ -20,6 +20,7 @@ from io import StringIO
 
 from config import settings
 from src.utils.logger import log
+from src.data import figures
 from src.utils import indicators, session
 
 _FALLBACK_UNIVERSE = [
@@ -121,54 +122,20 @@ def get_universe() -> list[str]:
     return _FALLBACK_UNIVERSE
 
 
-_FUNDAMENTAL_FIELDS = {
-    "sector": "sector",
-    "industry": "industry",
-    "marketCap": "market_cap",
-    "trailingPE": "pe_ratio",
-    "returnOnEquity": "roe",
-    "debtToEquity": "debt_to_equity",
-    "earningsGrowth": "earnings_growth",
-    "revenueGrowth": "revenue_growth",
-    "profitMargins": "profit_margin",
-}
+def fetch_fundamentals(prices: pd.Series) -> pd.DataFrame:
+    """Checked company figures for a short candidate list (symbol -> latest close).
 
-
-def _fetch_fundamentals_one(symbol: str) -> dict:
-    """Best-effort fundamental snapshot for one symbol (sector, P/E, ROE, etc.)."""
-    import yfinance as yf
-
-    row = {"symbol": symbol}
-    try:
-        ticker = f"{symbol}{settings.YF_SUFFIX}"
-        info = yf.Ticker(ticker).get_info()
-        for src, dst in _FUNDAMENTAL_FIELDS.items():
-            row[dst] = info.get(src)
-    except Exception as e:  # noqa: BLE001
-        log.debug(f"{symbol}: fundamentals error {e}")
-    return row
-
-
-def fetch_fundamentals(symbols: list[str]) -> pd.DataFrame:
-    """Enrich a short candidate list with fundamental data.
-
-    Deliberately NOT run across the full universe (fundamentals lookups are
-    slow, one HTTP round-trip per symbol) — callers should pass only the
-    top-ranked technical candidates.
+    Deliberately NOT run across the full universe: Yahoo refuses service after too
+    many requests, so callers should pass only the top-ranked technical candidates.
     """
-    symbols = list(dict.fromkeys(symbols))  # de-dupe, keep order
-    if not symbols:
-        return pd.DataFrame(columns=["symbol"])
-    log.info(f"Fetching fundamentals for {len(symbols)} candidates")
-    rows: list[dict] = []
-    with ThreadPoolExecutor(max_workers=min(8, settings.MAX_WORKERS)) as pool:
-        futures = {pool.submit(_fetch_fundamentals_one, s): s for s in symbols}
-        for fut in as_completed(futures):
-            rows.append(fut.result())
-    failed = sum(len(r) == 1 for r in rows)  # only 'symbol' came back
-    if failed:
-        log.warning(f"Fundamentals unavailable for {failed}/{len(rows)} candidates")
-    return pd.DataFrame(rows)
+    table = figures.table(prices[~prices.index.duplicated()])
+    if not table.empty:
+        complete = table["figures_check"].eq("Complete").sum()
+        absent = table["figures_check"].eq("No figures from Yahoo").sum()
+        log.info(f"Company figures: {complete} complete, {len(table) - complete - absent} partly missing "
+                 f"or flagged, {absent} not available, of {len(table)}")
+    return table
+
 
 @lru_cache(maxsize=1)
 def _nifty_lookback_return() -> float:
