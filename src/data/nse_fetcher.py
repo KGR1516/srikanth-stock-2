@@ -129,6 +129,7 @@ _FUNDAMENTAL_FIELDS = {
     "returnOnEquity": "roe",
     "debtToEquity": "debt_to_equity",
     "earningsGrowth": "earnings_growth",
+    "revenueGrowth": "revenue_growth",
     "profitMargins": "profit_margin",
 }
 
