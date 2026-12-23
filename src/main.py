@@ -5,7 +5,7 @@ import click
 
 from config import settings
 from src.data import nse_fetcher
-from src.screener import breakout_engine
+from src.screener import breakout_engine, day_signals
 from src.scorer import true_quality
 from src.reports import excel_generator
 from src.utils.logger import log
@@ -20,18 +20,23 @@ def run_scan(symbols: list[str] | None = None) -> "tuple":
         log.error("No market data fetched — aborting")
         return None, None
 
-    detected = breakout_engine.detect_breakouts(raw)
+    tested = day_signals.evidence()
+    picks = day_signals.rank(raw, tested)
+    detected = breakout_engine.detect_breakouts(raw.drop(columns="signals"))
     screened = breakout_engine.screen(detected)
     scored = true_quality.score(screened)
 
-    # The best-ranked stocks plus anything rated BUY, so no BUY goes without a check.
+    # The best-ranked stocks, everything rated BUY and every tested pick get company checks.
     wanted = (scored["true_rank"] <= settings.FUNDAMENTALS_TOP_N) | scored["action"].isin(["BUY NOW", "BUY"])
-    fundamentals = nse_fetcher.fetch_fundamentals(scored[wanted].set_index("symbol")["close"])
+    names = [*scored.loc[wanted, "symbol"], *picks["symbol"]]
+    fundamentals = nse_fetcher.fetch_fundamentals(raw.set_index("symbol")["close"].reindex(list(dict.fromkeys(names))))
     if not fundamentals.empty:
         scored = scored.merge(fundamentals, on="symbol", how="left")
         scored = true_quality.apply_fundamental_adjustment(scored)
 
-    report_path = excel_generator.generate_report(scored)
+    picks = picks.merge(raw[["symbol", "close", "bar_date"]], on="symbol", how="left").merge(
+        scored[["symbol", "action"]], on="symbol", how="left").merge(fundamentals, on="symbol", how="left")
+    report_path = excel_generator.generate_report(scored, picks=picks, tested=tested)
     _print_summary(scored)
     return scored, report_path
 

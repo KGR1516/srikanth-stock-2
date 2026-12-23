@@ -22,8 +22,23 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # Company figures are kept between runs so Yahoo is asked for little each time.
+      - name: Restore saved company figures
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache
+          key: company-${{ github.run_id }}
+          restore-keys: company-
+
       - name: Run scanner
         run: python -m src.main
+
+      - name: Save company figures
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache
+          key: company-${{ github.run_id }}
 
       - name: Upload report artifact
         uses: actions/upload-artifact@v4

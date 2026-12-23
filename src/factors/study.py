@@ -11,11 +11,11 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from src.leaders.backtest import GROUP_SIZES, size_groups
-
 STRONG, SOME = 3.0, 2.0  # t-values; 3 rather than 2 because dozens of factors are tried
 PICKS = 10
 TOGETHER = "All 30"
+GROUP_SIZES = {"Large": 100, "Mid": 150, "Small": 250}
+MIN_STOCKS = 350  # on a test date; fewer would leave the small group too thin
 
 
 @dataclass(frozen=True)
@@ -28,13 +28,22 @@ class Style:
     step: int  # trading days between test dates
     next_open: bool  # buy at the next morning's open rather than at the close
     cost: float = 0.0025  # brokerage, taxes and charges for buying and selling once
+    bar: float = STRONG  # t-value a factor needs in the first half to join the combined score
 
     def overlap(self) -> dict[str, int]:
         return {h: max(1, -(-days // self.step)) for h, days in self.holds.items()}
 
 
-LONG_TERM = Style("Long-term", {"6 months": 126, "12 months": 252}, "6 months", 21, False)
-DAY_TO_DAY = Style("Day-to-day", {"1 day": 1, "5 days": 5, "10 days": 10}, "5 days", 5, True)
+# No signal reached the strong bar on the first half alone, so the lower one decides which
+# signals are combined. Whether the combination works is judged only on the second half.
+DAY_TO_DAY = Style("Day-to-day", {"1 day": 1, "5 days": 5, "10 days": 10}, "5 days", 5, True, bar=SOME)
+
+
+def size_groups(turnover: pd.Series) -> pd.Series:
+    """Large / Mid / Small by rank of traded value: past index membership is not public."""
+    ranked = turnover.dropna().sort_values(ascending=False).index[:sum(GROUP_SIZES.values())]
+    names = np.repeat(list(GROUP_SIZES), list(GROUP_SIZES.values()))
+    return pd.Series(names[:len(ranked)], index=ranked)
 
 
 def forward_returns(prices: dict[str, pd.DataFrame], days: int, next_open: bool) -> pd.DataFrame:
@@ -52,7 +61,7 @@ def run(scores: dict[str, pd.DataFrame], ahead: dict[str, pd.DataFrame], turnove
     for day in dates:
         groups = size_groups(turnover.loc[day].where(eligible.loc[day]))
         members = groups.index
-        if len(members) < sum(GROUP_SIZES.values()):
+        if len(members) < MIN_STOCKS:
             continue
         table = pd.DataFrame({name: s.loc[day, members] for name, s in scores.items()}).astype(float)
         rank = table.groupby(groups).rank(pct=True, method="average")
@@ -110,11 +119,11 @@ def summarise(results: pd.DataFrame, overlap: dict[str, int], short_history: boo
 
 
 def choose(results: pd.DataFrame, style: Style, hold: str, dates: pd.DatetimeIndex) -> dict[str, int]:
-    """Factors that passed the strong test in the first half: {name: 1 if high is better, else -1}."""
+    """Factors that reached the bar in the first half: {name: 1 if high is better, else -1}."""
     middle, gap = len(dates) // 2, style.overlap()[hold]
     early = results[(results["hold"] == hold) & (results["date"] < dates[middle - gap])]
     table = summarise(early, style.overlap())
-    table = table[table["t"] >= STRONG]
+    table = table[table["t"] >= style.bar]
     return {r.factor: 1 if r.better == "High" else -1 for r in table.itertuples()}
 
 
@@ -130,7 +139,7 @@ def combine(scores: dict[str, pd.DataFrame], chosen: dict[str, int], turnover: p
 
 def score_now(values: dict[str, pd.Series], chosen: dict[str, int], groups: pd.Series) -> pd.Series:
     """Combined score of each stock in `groups`; needs at least half of the factors."""
-    table = pd.DataFrame({n: v.reindex(groups.index).astype(float) * chosen[n] for n, v in values.items()})
+    table = pd.DataFrame({n: values[n].reindex(groups.index).astype(float) * side for n, side in chosen.items()})
     ranks = table.groupby(groups).rank(pct=True)
     return ranks.mean(axis=1).where(ranks.notna().mean(axis=1) >= 0.5)
 

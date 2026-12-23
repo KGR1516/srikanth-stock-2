@@ -21,6 +21,7 @@ from io import StringIO
 from config import settings
 from src.utils.logger import log
 from src.data import figures
+from src.factors import technical
 from src.utils import indicators, session
 
 _FALLBACK_UNIVERSE = [
@@ -234,6 +235,9 @@ def _fetch_one(symbol: str) -> dict | None:
     breakout_level = float(lookback["Close"].max())
 
     turnover_cr = float(last * df["Volume"].iloc[-1]) / 1e7  # ₹ crore
+    # Inputs of the tested day-to-day score; it needs a year of history, as in the test.
+    tested = len(df) > 252
+    avg_turnover = float((close * df["Volume"]).tail(126).mean()) if tested else None
 
     # Full pandas-ta-classic catalogue (~370 columns) reduced to a directional
     # consensus. This is the expensive step in the scan, so it is skipped for
@@ -287,6 +291,8 @@ def _fetch_one(symbol: str) -> dict | None:
         "indicators_computed": conf.get("indicators_computed"),
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
         "rel_strength": rel_strength,
+        "avg_turnover": avg_turnover,
+        "signals": technical.latest(df) if tested else {},
     }
 
 

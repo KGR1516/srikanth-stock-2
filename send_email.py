@@ -59,6 +59,24 @@ def _top_picks_text(attachment, summary):
     return "\n".join(lines)
 
 
+def _tested_picks_text(attachment, summary):
+    """The picks from signals that were tested on 10 years, with the test's verdict."""
+    try:
+        import pandas as pd
+        df = pd.read_excel(attachment, sheet_name="Tested Picks")
+    except Exception:
+        return ""
+    lines = [f"TESTED DAY-TO-DAY PICKS: {summary.get('Tested picks', '')}", summary.get("Tested picks verdict", "")]
+    if "Symbol" in df.columns:
+        for size, group in df.groupby("Size", sort=False):
+            lines += ["", f"{size} caps:"]
+            for _, r in group.iterrows():
+                checks = r.get("Company checks passed")
+                lines.append(f"{r['Rank']}. {r['Symbol']} close={r['Close']}"
+                             + (f", company checks passed: {checks}" if isinstance(checks, str) else ""))
+    return "\n".join(lines) + "\n\n"
+
+
 def _session_label():
     from datetime import datetime, timezone, timedelta
     ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
@@ -84,7 +102,9 @@ def build_message(sender, recipient, attachment):
         top_text = _top_picks_text(attachment, summary)
         prices = f"WARNING: {warning}\n\n" if warning else (
             f"Prices as of {summary['Prices as of']}\n\n" if summary.get("Prices as of") else "")
-        body = prices + ((top_text + "\n\n") if top_text else "") + (
+        heading = ("BREAKOUT RATINGS: these had no edge when 61 past reports were checked, so treat them as "
+                   "a watchlist.\n\n")
+        body = prices + _tested_picks_text(attachment, summary) + ((heading + top_text + "\n\n") if top_text else "") + (
             "Full details in the attached Excel report.\n\n"
             "Educational tool only. Not investment advice."
         )
@@ -107,7 +127,13 @@ def main():
     parser = argparse.ArgumentParser(description="Email the breakout scan report")
     parser.add_argument("--pattern", default="data/output/*.xlsx",
                          help="glob pattern to locate the generated report")
+    parser.add_argument("--print", action="store_true", help="show the email instead of sending it")
     args = parser.parse_args()
+
+    if args.print:
+        msg = build_message("", "", find_latest_report(args.pattern))
+        print(msg["Subject"], msg.get_body().get_content(), sep="\n\n")
+        return
 
     sender = os.environ["GMAIL_ADDRESS"]
     password = os.environ["GMAIL_APP_PASSWORD"]

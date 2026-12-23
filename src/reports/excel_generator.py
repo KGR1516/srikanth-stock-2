@@ -9,6 +9,8 @@ from openpyxl.utils import get_column_letter
 
 from config import settings
 from src.data.figures import FIGURES
+from src.factors.technical import SIGNALS
+from src.screener import day_signals
 from src.utils import session as market
 from src.utils.logger import log
 
@@ -77,7 +79,23 @@ def _fundamentals_sheet(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
+def _picks_sheet(picks: pd.DataFrame) -> pd.DataFrame:
+    """The tested day-to-day picks with their company checks."""
+    if picks is None or picks.empty:
+        return pd.DataFrame({"Note": ["No tested picks for this scan."]})
+    out = pd.DataFrame({
+        "Size": picks["size"], "Rank": picks["day_rank"], "Symbol": picks["symbol"], "Close": picks["close"],
+        "Tested score %": (picks["day_score"].astype(float) * 100).round(1),
+        "Breakout rating": picks["action"].fillna("Not screened")})
+    if "figures_check" in picks.columns:
+        out = out.assign(**{
+            "Sector": picks["sector"], "Company checks passed": picks["checks_passed"],
+            "Checks failed": picks["checks_failed"], "Data check": picks["figures_check"]})
+    return out
+
+
+def generate_report(df: pd.DataFrame, out_dir: Path | None = None, picks: pd.DataFrame | None = None,
+                    tested: dict | None = None) -> Path:
     out_dir = Path(out_dir or settings.OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     now = market.now_ist()
@@ -155,7 +173,7 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
             "Scan date", "Total screened",
             "BUY NOW", "BUY", "WATCH", "AVOID", "SKIP",
             "Top symbol", "Top score", "Scan session", "Top picks",
-            "Prices as of", "Price warning", "Fundamentals",
+            "Prices as of", "Price warning", "Fundamentals", "Tested picks", "Tested picks verdict",
         ],
         "Value": [
             stamp, len(df),
@@ -167,10 +185,14 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None) -> Path:
             session, len(top_picks),
             str(market.price_date(df) or "-"), market.stale_note(df, now),
             "Available" if has_any else "Unavailable",
+            *(day_signals.verdict(tested) if tested else ("NOT TESTED", "The signal test has not been run.")),
         ],
     })
 
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        _write_df(writer, _picks_sheet(picks), "Tested Picks").freeze_panes = "D2"
+        if tested:
+            _write_df(writer, day_signals.table(tested, SIGNALS), "What Works").freeze_panes = "B2"
         ws_master = _write_df(writer, master, "Master Scan")
         if "action" in master.columns:
             _color_actions(ws_master, list(master.columns).index("action") + 1)

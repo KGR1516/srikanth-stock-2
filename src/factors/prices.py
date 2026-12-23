@@ -1,4 +1,4 @@
-"""Downloads for the Top 30: index members, NSE symbols and daily price history."""
+"""Long daily price history for every listed share, used only by the signal study."""
 from __future__ import annotations
 
 import time
@@ -13,16 +13,7 @@ from src.data.nse_fetcher import _NSE_EQUITY_LIST_URLS, _NSE_HEADERS
 from src.utils import session
 from src.utils.logger import log
 
-INDEX_FILES = {
-    "Large": "ind_nifty100list.csv",
-    "Mid": "ind_niftymidcap150list.csv",
-    "Small": "ind_niftysmallcap250list.csv",
-}
-INDEX_URLS = [
-    "https://nsearchives.nseindia.com/content/indices/",
-    "https://www.niftyindices.com/IndexConstituent/",
-]
-HISTORY_YEARS = 13  # 10 years of tests, after 3 years of history for the slowest rule
+HISTORY_YEARS = 12  # 10 years of tests, after enough history for the slowest signal
 BATCH = 100
 
 
@@ -40,18 +31,6 @@ def _csv(urls: list[str]) -> pd.DataFrame:
         except Exception as e:  # noqa: BLE001
             errors.append(f"{url}: {e}")
     raise RuntimeError("Could not download an NSE list. " + " | ".join(errors))
-
-
-def index_members() -> pd.DataFrame:
-    """Current Nifty 100 / Midcap 150 / Smallcap 250: size, company, industry by symbol."""
-    parts = []
-    for size, name in INDEX_FILES.items():
-        df = _csv([base + name for base in INDEX_URLS])
-        parts.append(pd.DataFrame({
-            "symbol": df["SYMBOL"].str.strip(), "company": df["COMPANY NAME"].str.strip(),
-            "industry": df["INDUSTRY"].str.strip(), "size": size,
-        }))
-    return pd.concat(parts).drop_duplicates("symbol").set_index("symbol")
 
 
 def listed_symbols() -> list[str]:

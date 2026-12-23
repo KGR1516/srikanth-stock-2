@@ -11,8 +11,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from src.data import company
-from src.factors import fundamental
+from src.data import company, ratios
 from src.utils import session
 
 CRORE = 1e7
@@ -108,10 +107,11 @@ def _yearly(series: pd.Series) -> float:
 def calculate(record: dict, price: float, today: date) -> dict:
     """All figures for one company, plus how complete and trustworthy they are."""
     info, table = record.get("info", {}), company.account_table(record)
-    if len(table) and (pd.Timestamp(today) - table.index[-1]).days > fundamental.STALE_DAYS:
+    if len(table) and (pd.Timestamp(today) - table.index[-1]).days > ratios.STALE_DAYS:
         table = table.iloc[:0]
     last = table.iloc[-1] if len(table) else pd.Series(np.nan, index=company.ITEMS)
-    ratio = fundamental.ratios(table).iloc[-1] if len(table) else pd.Series(np.nan, index=list(fundamental.FACTORS))
+    ratio = ratios.ratios(table).iloc[-1] if len(table) else ratios.ratios(pd.DataFrame(
+        np.nan, index=[pd.Timestamp(today)], columns=company.ITEMS)).iloc[-1]
     rupees = info.get("financialCurrency", "INR") == "INR"
     value = _first(info.get("marketCap"), _first(info.get("sharesOutstanding"), last["shares"]) * price)
     ours = lambda x: x if rupees else np.nan  # noqa: E731 - accounts in dollars can't meet a rupee price
