@@ -6,7 +6,8 @@ Dimensions & max weights live in settings.WEIGHTS (they sum to 100):
   live_status 8   | volume 4
 `confluence` is the consensus across the full pandas-ta-classic catalogue
 (see indicators.confluence_signals).
-Penalties: loss-making -8, failed breakout -15.
+Penalties: loss-making -8 (known only once fundamentals are fetched), failed
+breakout -15. A stock below its breakout level is never rated above WATCH.
 """
 from __future__ import annotations
 
@@ -70,8 +71,8 @@ def _rsi_health(row: pd.Series) -> float:
 
 
 def _proximity(row: pd.Series) -> float:
-    """Closer to the breakout level = tighter stop. 0% above = best."""
-    frac = 1 - _scale(row["pct_above"], 0, settings.MAX_PCT_ABOVE)
+    """Closer to the breakout level, on either side, = tighter stop. 0% = best."""
+    frac = 1 - _scale(abs(row["pct_above"]), 0, settings.MAX_PCT_ABOVE)
     return max(0.0, frac) * settings.WEIGHTS["proximity"]
 
 
@@ -123,8 +124,6 @@ def score_row(row: pd.Series) -> dict:
     raw = sum(components.values())
 
     penalty = 0
-    if row.get("loss_making", False):
-        penalty += settings.PENALTY_LOSS_MAKING
     if row["live_status"] == "Failed" or row["setup_type"] == "Failed":
         penalty += settings.PENALTY_FAILED
 
@@ -132,6 +131,24 @@ def score_row(row: pd.Series) -> dict:
     components["penalty"] = penalty
     components["final_score"] = final
     return components
+
+
+def _action_for_row(row: pd.Series) -> tuple[str, str]:
+    """Band for the score, capped at WATCH while price is below the breakout level."""
+    action, size = settings.action_for(row["final_score"])
+    if row["setup_type"] == "Failed" and action in ("BUY NOW", "BUY"):
+        return next((a, s) for _, a, s in settings.ACTION_BANDS if a == "WATCH")
+    return action, size
+
+
+def _rank(df: pd.DataFrame) -> pd.DataFrame:
+    """Set action and position_size from final_score, then sort and number the rows."""
+    verdicts = df.apply(_action_for_row, axis=1)
+    df["action"] = verdicts.apply(lambda t: t[0])
+    df["position_size"] = verdicts.apply(lambda t: t[1])
+    df = df.sort_values("final_score", ascending=False).reset_index(drop=True)
+    df["true_rank"] = df.index + 1
+    return df
 
 
 def score(df: pd.DataFrame) -> pd.DataFrame:
@@ -149,15 +166,7 @@ def score(df: pd.DataFrame) -> pd.DataFrame:
 
     df = df.copy()
     breakdown = df.apply(score_row, axis=1, result_type="expand")
-    df = pd.concat([df, breakdown], axis=1)
-
-    verdicts = df["final_score"].apply(settings.action_for)
-    df["action"] = verdicts.apply(lambda t: t[0])
-    df["position_size"] = verdicts.apply(lambda t: t[1])
-
-    df = df.sort_values("final_score", ascending=False).reset_index(drop=True)
-    df["true_rank"] = df.index + 1
-    return df
+    return _rank(pd.concat([df, breakdown], axis=1))
 
 
 def _fundamental_score(row: pd.Series) -> float | None:
@@ -190,28 +199,21 @@ def _fundamental_score(row: pd.Series) -> float | None:
 
 
 def apply_fundamental_adjustment(df: pd.DataFrame) -> pd.DataFrame:
-    """Nudge final_score using fundamentals, for rows where they were fetched.
+    """Adjust final_score using fundamentals, for rows where they were fetched.
 
-    Fundamentals are only available for a subset of candidates, so this is a
-    best-effort bonus on top of the technical score — never a hard filter.
-    Rows without fundamental data are left completely untouched.
+    Adds the fundamentals bonus and applies the loss-making penalty. Fundamentals
+    cover only the top candidates and can be missing for any of them, so rows
+    without the data keep their technical score.
     """
     if df.empty or "roe" not in df.columns:
         return df
 
     df = df.copy()
-    bonus = df.apply(_fundamental_score, axis=1)
-    has_fundamentals = bonus.notna()
-    df["fundamental_bonus"] = bonus.fillna(0.0)
-
-    df.loc[has_fundamentals, "final_score"] = (
-        df.loc[has_fundamentals, "final_score"] + df.loc[has_fundamentals, "fundamental_bonus"]
-    ).clip(0, 100).round().astype(int)
-
-    banded = df.loc[has_fundamentals, "final_score"].apply(settings.action_for)
-    df.loc[has_fundamentals, "action"] = banded.apply(lambda t: t[0])
-    df.loc[has_fundamentals, "position_size"] = banded.apply(lambda t: t[1])
-
-    df = df.sort_values("final_score", ascending=False).reset_index(drop=True)
-    df["true_rank"] = df.index + 1
-    return df
+    df["fundamental_bonus"] = df.apply(_fundamental_score, axis=1).astype(float).fillna(0.0)
+    margin = pd.to_numeric(df["profit_margin"], errors="coerce")
+    loss_penalty = (margin < 0) * settings.PENALTY_LOSS_MAKING
+    df["penalty"] = df["penalty"] + loss_penalty
+    df["final_score"] = (
+        (df["final_score"] + df["fundamental_bonus"] + loss_penalty).clip(0, 100).round().astype(int)
+    )
+    return _rank(df)

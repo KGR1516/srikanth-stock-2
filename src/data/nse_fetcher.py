@@ -10,6 +10,8 @@ so a partial outage never aborts the whole scan.
 """
 from __future__ import annotations
 
+import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from functools import lru_cache
@@ -20,7 +22,9 @@ from io import StringIO
 
 from config import settings
 from src.utils.logger import log
-from src.utils import indicators
+from src.data import figures
+from src.factors import technical
+from src.utils import indicators, session
 
 _FALLBACK_UNIVERSE = [
     "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "ITC",
@@ -121,92 +125,78 @@ def get_universe() -> list[str]:
     return _FALLBACK_UNIVERSE
 
 
-_FUNDAMENTAL_FIELDS = {
-    "sector": "sector",
-    "industry": "industry",
-    "marketCap": "market_cap",
-    "trailingPE": "pe_ratio",
-    "returnOnEquity": "roe",
-    "debtToEquity": "debt_to_equity",
-    "earningsGrowth": "earnings_growth",
-    "profitMargins": "profit_margin",
-}
+def fetch_fundamentals(prices: pd.Series) -> pd.DataFrame:
+    """Checked company figures for a short candidate list (symbol -> latest close).
 
-
-def _fetch_fundamentals_one(symbol: str) -> dict:
-    """Best-effort fundamental snapshot for one symbol (sector, P/E, ROE, etc.)."""
-    import yfinance as yf
-
-    row = {"symbol": symbol}
-    try:
-        ticker = f"{symbol}{settings.YF_SUFFIX}"
-        info = yf.Ticker(ticker).get_info()
-        for src, dst in _FUNDAMENTAL_FIELDS.items():
-            row[dst] = info.get(src)
-    except Exception as e:  # noqa: BLE001
-        log.debug(f"{symbol}: fundamentals error {e}")
-    return row
-
-
-def fetch_fundamentals(symbols: list[str]) -> pd.DataFrame:
-    """Enrich a short candidate list with fundamental data.
-
-    Deliberately NOT run across the full universe (fundamentals lookups are
-    slow, one HTTP round-trip per symbol) — callers should pass only the
-    top-ranked technical candidates.
+    Deliberately NOT run across the full universe: Yahoo refuses service after too
+    many requests, so callers should pass only the top-ranked technical candidates.
     """
-    symbols = list(dict.fromkeys(symbols))  # de-dupe, keep order
-    if not symbols:
-        return pd.DataFrame(columns=["symbol"])
-    log.info(f"Fetching fundamentals for {len(symbols)} candidates")
-    rows: list[dict] = []
-    with ThreadPoolExecutor(max_workers=min(8, settings.MAX_WORKERS)) as pool:
-        futures = {pool.submit(_fetch_fundamentals_one, s): s for s in symbols}
-        for fut in as_completed(futures):
-            rows.append(fut.result())
-    return pd.DataFrame(rows)
+    table = figures.table(prices[~prices.index.duplicated()])
+    if not table.empty:
+        complete = table["figures_check"].eq("Complete").sum()
+        absent = table["figures_check"].eq("No figures from Yahoo").sum()
+        log.info(f"Company figures: {complete} complete, {len(table) - complete - absent} partly missing "
+                 f"or flagged, {absent} not available, of {len(table)}")
+    return table
 
-@lru_cache(maxsize=1)
-def _nifty_lookback_return() -> float:
-    """% return of the Nifty 50 index over settings.RS_LOOKBACK trading days.
 
-    Cached for the life of the process — computed once per scan run.
-    """
+class NoAnswer(Exception):
+    """Yahoo gave no prices. This happens when it is busy, so asking again can help."""
+
+
+def _history(ticker: str) -> pd.DataFrame:
+    """Daily bars of one ticker; raises NoAnswer when Yahoo returns nothing."""
     import yfinance as yf
 
-    try:
-        idx_df = yf.Ticker("^NSEI").history(
-            period=f"{settings.HISTORY_DAYS}d", interval="1d", auto_adjust=False
-        )
-    except Exception as e:  # noqa: BLE001
-        log.debug(f"Nifty index history error {e}")
-        return 0.0
-
-    if idx_df is None or len(idx_df) < settings.RS_LOOKBACK + 1:
-        return 0.0
-
-    closes = idx_df["Close"]
-    lb = settings.RS_LOOKBACK
-    try:
-        return float((closes.iloc[-1] / closes.iloc[-(lb + 1)] - 1) * 100)
-    except (IndexError, ZeroDivisionError):
-        return 0.0
-
-
-def _fetch_one(symbol: str) -> dict | None:
-    """Fetch history for a single symbol and compute the per-stock row."""
-    import yfinance as yf
-
-    ticker = f"{symbol}{settings.YF_SUFFIX}"
     try:
         df = yf.Ticker(ticker).history(
             period=f"{settings.HISTORY_DAYS}d", interval="1d", auto_adjust=False
         )
     except Exception as e:  # noqa: BLE001
-        log.debug(f"{symbol}: history error {e}")
-        return None
+        raise NoAnswer(type(e).__name__) from e
+    if df is None or df.empty:
+        raise NoAnswer("empty answer")
+    return df
 
-    if df is None or df.empty or len(df) < 20:
+
+@lru_cache(maxsize=1)
+def _nifty_lookback_return() -> float | None:
+    """% return of the Nifty 50 index over settings.RS_LOOKBACK trading days.
+
+    None when it can't be downloaded, which scores relative strength as neutral.
+    Cached for the life of the process — computed once per scan run.
+    """
+    lb = settings.RS_LOOKBACK
+    for attempt in range(4):
+        try:
+            closes = _history("^NSEI")["Close"].dropna()
+            if len(closes) > lb:
+                return float((closes.iloc[-1] / closes.iloc[-(lb + 1)] - 1) * 100)
+        except NoAnswer as e:
+            log.debug(f"Nifty index: {e}")
+        time.sleep(5 * (attempt + 1))
+    log.warning("Nifty 50 prices unavailable, so relative strength is scored as neutral")
+    return None
+
+
+def _after_wrong_split(df: pd.DataFrame) -> pd.DataFrame:
+    """Bars after the last split or bonus that Yahoo adjusted wrongly; all bars if there is none.
+
+    A wrong adjustment shows as a large move on the day of the split, or a halving or doubling
+    that NSE price bands would not allow. Signals across that day would be false.
+    """
+    step = df["Close"] / df["Close"].shift()
+    wrong = (step < 0.5) | (step > 2)
+    if "Stock Splits" in df.columns:
+        near = (df["Stock Splits"].fillna(0) > 0).astype(float).rolling(3, center=True, min_periods=1).max() > 0
+        wrong |= near & ((step - 1).abs() > 0.15)
+    return df.loc[wrong[wrong].index[-1]:] if wrong.any() else df
+
+
+def _fetch_one(symbol: str) -> dict | None:
+    """The per-stock row, or None if the stock can't be scored. Raises NoAnswer."""
+    df = _history(f"{symbol}{settings.YF_SUFFIX}")
+    if len(df) < 20:
         log.debug(f"{symbol}: insufficient history")
         return None
 
@@ -214,6 +204,10 @@ def _fetch_one(symbol: str) -> dict | None:
     df = df.dropna(subset=["Close", "Volume"])
     if len(df) < 20:
         log.debug(f"{symbol}: insufficient history after dropping NaN rows")
+        return None
+    df = _after_wrong_split(df)
+    if len(df) < 20:
+        log.warning(f"{symbol}: left out, its split or bonus is not adjusted correctly yet")
         return None
     close = df["Close"]
     last = close.iloc[-1]
@@ -244,7 +238,9 @@ def _fetch_one(symbol: str) -> dict | None:
     stoch_k, _stoch_d = indicators.stochastic(df["High"], df["Low"], close)
     stoch_k_val = round(float(stoch_k.iloc[-1]), 1) if pd.notna(stoch_k.iloc[-1]) else None
 
-    vwap_series = indicators.vwap(df["High"], df["Low"], close, df["Volume"])
+    vwap_series = indicators.vwap(
+        df["High"], df["Low"], close, df["Volume"], settings.VWAP_WINDOW
+    )
     vwap_val = float(vwap_series.iloc[-1]) if pd.notna(vwap_series.iloc[-1]) else None
     vwap_dist_pct = round((last - vwap_val) / vwap_val * 100, 2) if vwap_val else None
 
@@ -261,6 +257,9 @@ def _fetch_one(symbol: str) -> dict | None:
     breakout_level = float(lookback["Close"].max())
 
     turnover_cr = float(last * df["Volume"].iloc[-1]) / 1e7  # ₹ crore
+    # Inputs of the tested day-to-day score; it needs a year of history, as in the test.
+    tested = len(df) > 252
+    avg_turnover = float((close * df["Volume"]).tail(126).mean()) if tested else None
 
     # Full pandas-ta-classic catalogue (~370 columns) reduced to a directional
     # consensus. This is the expensive step in the scan, so it is skipped for
@@ -279,15 +278,14 @@ def _fetch_one(symbol: str) -> dict | None:
 
     rel_strength = None
     lb = settings.RS_LOOKBACK
-    if len(close) > lb:
-        try:
-            stock_ret = float((close.iloc[-1] / close.iloc[-(lb + 1)] - 1) * 100)
-            rel_strength = round(stock_ret - _nifty_lookback_return(), 2)
-        except (IndexError, ZeroDivisionError):
-            rel_strength = None
+    nifty = _nifty_lookback_return()
+    if len(close) > lb and nifty is not None:
+        stock_ret = float((close.iloc[-1] / close.iloc[-(lb + 1)] - 1) * 100)
+        rel_strength = round(stock_ret - nifty, 2)
 
     return {
         "symbol": symbol,
+        "bar_date": df.index[-1].date().isoformat(),
         "close": round(float(last), 2),
         "prev_close": round(float(close.iloc[-2]), 2),
         "breakout_level": round(breakout_level, 2),
@@ -313,23 +311,57 @@ def _fetch_one(symbol: str) -> dict | None:
         "indicators_computed": conf.get("indicators_computed"),
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
         "rel_strength": rel_strength,
+        "avg_turnover": avg_turnover,
+        "signals": technical.latest(df) if tested else {},
     }
 
 
+# Waiting time and parallel downloads for each round; later rounds are for missing stocks.
+ROUNDS = ((0, None), (30, 5), (60, 3), (120, 3))
+FEW_MISSING, TOO_MANY_MISSING = 0.01, 0.02  # share of stocks
+
+
+def _fetch_round(symbols: list[str], workers: int) -> tuple[list[dict], list[str], Counter]:
+    """(rows, symbols Yahoo did not answer for, reasons) for one pass over the symbols."""
+    rows, unanswered, reasons = [], [], Counter()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_fetch_one, s): s for s in symbols}
+        for fut in as_completed(futures):
+            try:
+                row = fut.result()
+            except NoAnswer as e:
+                unanswered.append(futures[fut])
+                reasons[str(e)] += 1
+                continue
+            if row:
+                rows.append(row)
+    return rows, unanswered, reasons
+
+
 def fetch_market_data(symbols: list[str] | None = None) -> pd.DataFrame:
-    """Return a DataFrame of per-symbol snapshot rows."""
+    """Per-symbol snapshot rows. attrs["coverage"] warns when too many stocks are missing."""
     symbols = symbols or get_universe()
     log.info(f"Fetching data for {len(symbols)} symbols "
              f"(max_workers={settings.MAX_WORKERS})")
 
+    _nifty_lookback_return()  # once, before the parallel downloads need it
     rows: list[dict] = []
-    with ThreadPoolExecutor(max_workers=settings.MAX_WORKERS) as pool:
-        futures = {pool.submit(_fetch_one, s): s for s in symbols}
-        for fut in as_completed(futures):
-            row = fut.result()
-            if row:
-                rows.append(row)
+    todo = list(symbols)
+    for number, (wait, workers) in enumerate(ROUNDS):
+        if number > 1 and len(todo) <= FEW_MISSING * len(symbols):
+            break  # already asked twice; the rest are most likely unknown to Yahoo
+        time.sleep(wait)
+        got, todo, reasons = _fetch_round(todo, workers or settings.MAX_WORKERS)
+        rows += got
+        if not todo:
+            break
+        log.warning(f"No prices yet for {len(todo)} stocks: {dict(reasons.most_common(3))}")
 
     df = pd.DataFrame(rows)
     log.info(f"Got usable data for {len(df)}/{len(symbols)} symbols")
+    df.attrs["coverage"] = "" if len(todo) <= TOO_MANY_MISSING * len(symbols) else (
+        f"Yahoo gave no prices for {len(todo)} of {len(symbols)} stocks, so this scan is incomplete.")
+    for note in (session.stale_note(df), df.attrs["coverage"]):
+        if note:
+            log.warning(note)
     return df

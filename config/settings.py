@@ -55,6 +55,7 @@ RS_LOOKBACK = _i("RS_LOOKBACK", 20)  # trading days for return comparison vs Nif
 BBANDS_PERIOD = _i("BBANDS_PERIOD", 20)
 BBANDS_STD = _f("BBANDS_STD", 2.0)
 ATR_PERIOD = _i("ATR_PERIOD", 14)
+VWAP_WINDOW = _i("VWAP_WINDOW", 20)
 SUPERTREND_PERIOD = _i("SUPERTREND_PERIOD", 10)
 SUPERTREND_MULTIPLIER = _f("SUPERTREND_MULTIPLIER", 3.0)
 
@@ -115,6 +116,8 @@ FUND_PE_CAUTION = _f("FUND_PE_CAUTION", 60)      # PE above this trims the bonus
 
 WATCHLIST_FILE = BASE_DIR / "data" / "input" / "watchlist.txt"
 OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", BASE_DIR / "data" / "output"))
+DAY_SIGNALS = BASE_DIR / "config" / "day_signals.json"  # written by python -m src.factors
+COMPANY_CACHE = Path(os.getenv("COMPANY_CACHE", BASE_DIR / "data" / "cache" / "company.json"))
 LOG_DIR = BASE_DIR / "logs"
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 

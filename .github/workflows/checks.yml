@@ -1,0 +1,49 @@
+name: Checks
+
+on:
+  pull_request: {}
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest
+
+      - name: Run tests
+        run: python -m pytest -q tests
+
+      - name: Restore saved company figures
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache
+          key: company-${{ github.run_id }}
+          restore-keys: company-
+
+      - name: Trial scan of the whole market (no email)
+        run: python -m src.main
+
+      - name: Show the email that would be sent
+        run: python send_email.py --print
+
+      - name: Save company figures
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache
+          key: company-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trial-report
+          path: data/output/*.xlsx
