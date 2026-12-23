@@ -113,14 +113,16 @@ def test_signals_never_cross_a_wrong_split_adjustment():
 @pytest.fixture
 def scan(monkeypatch, tmp_path):
     """Run the real pipeline on generated bars; return (scored, sheets, email)."""
-    def run(now, last_bar, info=FUNDAMENTALS, volume=5e6, blank_last=False):
+    def run(now, last_bar, info=FUNDAMENTALS, volume=5e6, blank_last=False, busy=None):
         days = pd.bdate_range(end=last_bar, periods=260, tz="Asia/Kolkata")
 
         class Ticker:
             def __init__(self, name):
-                self.seed = sum(map(ord, name))
+                self.name, self.seed = name, sum(map(ord, name))
 
             def history(self, **_):
+                if busy and busy(self.name):
+                    return pd.DataFrame()
                 noise = np.random.default_rng(self.seed).normal(0.002, 0.01, len(days))
                 close = pd.Series(200 * np.exp(noise.cumsum()), days)
                 bars = pd.DataFrame({"Open": close, "High": close * 1.01, "Low": close * 0.99,
@@ -176,6 +178,30 @@ def test_tested_picks_are_grouped_by_trading_not_called_caps(tmp_path):
     sheet.to_excel(path, sheet_name="Tested Picks", index=False)
     text = send_email._tested_picks_text(path, {"Tested picks": "WEAK"})
     assert "Next 250 by trading:\n1. B close=20.5" in text and "caps" not in text
+
+
+def test_stocks_missed_while_yahoo_is_busy_are_fetched_again(scan):
+    asked = {}
+
+    def busy(name):  # everything but SYM0-SYM3 fails the first two times
+        asked[name] = asked.get(name, 0) + 1
+        return asked[name] <= 2 and name[3:4] not in "0123"
+
+    df, _, subject, body = scan("2026-12-22T22:32", "2026-12-22", busy=busy)
+    assert len(df) == 12 and "INCOMPLETE" not in subject and "WARNING" not in body
+    assert asked["SYM0.NS"] == 1  # stocks that answered are not asked again
+
+
+def test_missing_stocks_are_reported_when_they_never_arrive(scan):
+    df, _, subject, body = scan("2026-12-22T22:32", "2026-12-22", busy=lambda name: name in ("SYM4.NS", "SYM5.NS"))
+    assert len(df) == 10 and "INCOMPLETE" in subject
+    assert "WARNING: Yahoo gave no prices for 2 of 12 stocks, so this scan is incomplete." in body
+
+
+def test_missing_nifty_prices_are_neutral_not_zero(scan):
+    df, *_ = scan("2026-12-22T22:32", "2026-12-22", busy=lambda name: name == "^NSEI")
+    assert len(df) == 12 and df.rel_strength.isna().all()
+    assert (df.relative_strength == settings.WEIGHTS["relative_strength"] / 2).all()
 
 
 def test_failed_fundamentals_download_still_lists_the_buys(scan):

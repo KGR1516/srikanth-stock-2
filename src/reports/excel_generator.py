@@ -86,7 +86,7 @@ def _picks_sheet(picks: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame({
         "Group": picks["size"].map(day_signals.GROUP_NAMES), "Rank": picks["day_rank"], "Symbol": picks["symbol"], "Close": picks["close"],
         "Tested score %": (picks["day_score"].astype(float) * 100).round(1),
-        "Breakout rating": picks["action"].fillna("Not screened")})
+        "Breakout rating": picks["action"].astype(object).fillna("Not screened")})
     if "figures_check" in picks.columns:
         out = out.assign(**{
             "Sector": picks["sector"], "Company checks passed": picks["checks_passed"],
@@ -95,7 +95,7 @@ def _picks_sheet(picks: pd.DataFrame) -> pd.DataFrame:
 
 
 def generate_report(df: pd.DataFrame, out_dir: Path | None = None, picks: pd.DataFrame | None = None,
-                    tested: dict | None = None) -> Path:
+                    tested: dict | None = None, coverage: str = "") -> Path:
     out_dir = Path(out_dir or settings.OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     now = market.now_ist()
@@ -173,7 +173,7 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None, picks: pd.Dat
             "Scan date", "Total screened",
             "BUY NOW", "BUY", "WATCH", "AVOID", "SKIP",
             "Top symbol", "Top score", "Scan session", "Top picks",
-            "Prices as of", "Price warning", "Fundamentals", "Tested picks", "Tested picks verdict",
+            "Prices as of", "Price warning", "Coverage warning", "Fundamentals", "Tested picks", "Tested picks verdict",
         ],
         "Value": [
             stamp, len(df),
@@ -183,7 +183,7 @@ def generate_report(df: pd.DataFrame, out_dir: Path | None = None, picks: pd.Dat
             df.iloc[0]["symbol"] if len(df) else "-",
             df.iloc[0]["final_score"] if len(df) else "-",
             session, len(top_picks),
-            str(market.price_date(df) or "-"), market.stale_note(df, now),
+            str(market.price_date(df) or "-"), market.stale_note(df, now), coverage,
             "Available" if has_any else "Unavailable",
             *(day_signals.verdict(tested) if tested else ("NOT TESTED", "The signal test has not been run.")),
         ],

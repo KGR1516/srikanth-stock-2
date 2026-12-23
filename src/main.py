@@ -19,6 +19,7 @@ def run_scan(symbols: list[str] | None = None) -> "tuple":
     if raw.empty:
         log.error("No market data fetched — aborting")
         return None, None
+    coverage = raw.attrs.get("coverage", "")
 
     tested = day_signals.evidence()
     picks = day_signals.rank(raw, tested)
@@ -36,7 +37,7 @@ def run_scan(symbols: list[str] | None = None) -> "tuple":
 
     picks = picks.merge(raw[["symbol", "close", "bar_date"]], on="symbol", how="left").merge(
         scored[["symbol", "action"]], on="symbol", how="left").merge(fundamentals, on="symbol", how="left")
-    report_path = excel_generator.generate_report(scored, picks=picks, tested=tested)
+    report_path = excel_generator.generate_report(scored, picks=picks, tested=tested, coverage=coverage)
     _print_summary(scored)
     return scored, report_path
 

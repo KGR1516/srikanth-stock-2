@@ -93,7 +93,8 @@ def build_message(sender, recipient, attachment):
     summary = _summary(attachment) if attachment and attachment.exists() else {}
     session = summary.get("Scan session") or _session_label()
     warning = summary.get("Price warning", "")
-    flag = "OLD PRICES - " if warning else ""
+    coverage = summary.get("Coverage warning", "")
+    flag = ("OLD PRICES - " if warning else "") + ("INCOMPLETE - " if coverage else "")
     msg["Subject"] = f"Breakout Scanner [{session}] - {flag}{status}"
     msg["From"] = sender
     msg["To"] = recipient
@@ -104,6 +105,8 @@ def build_message(sender, recipient, attachment):
             f"Prices as of {summary['Prices as of']}\n\n" if summary.get("Prices as of") else "")
         heading = ("BREAKOUT RATINGS: these had no edge when 61 past reports were checked, so treat them as "
                    "a watchlist.\n\n")
+        if coverage:
+            prices += f"WARNING: {coverage}\n\n"
         body = prices + _tested_picks_text(attachment, summary) + ((heading + top_text + "\n\n") if top_text else "") + (
             "Full details in the attached Excel report.\n\n"
             "Educational tool only. Not investment advice."
