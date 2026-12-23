@@ -13,6 +13,7 @@ import argparse
 import glob
 import os
 import smtplib
+import ssl
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -145,8 +146,10 @@ def main():
     attachment = find_latest_report(args.pattern)
     msg = build_message(sender, recipient, attachment)
 
-    with smtplib.SMTP("smtp.gmail.com", 587) as server:
-        server.starttls()
+    # Without a context, starttls() accepts any certificate, so an impostor could take the
+    # password. This one checks that the server really is Gmail.
+    with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as server:
+        server.starttls(context=ssl.create_default_context())
         server.login(sender, password)
         server.send_message(msg)
 

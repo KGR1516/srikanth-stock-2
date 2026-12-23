@@ -1,4 +1,5 @@
 """Offline tests for bugs found by replaying past scan reports. Yahoo is faked."""
+import ssl
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -107,6 +108,37 @@ def test_signals_never_cross_a_wrong_split_adjustment():
     assert len(nse_fetcher._after_wrong_split(bars.assign(**{"Stock Splits": 0.0}))) == 60  # news, not a split
     halved = pd.DataFrame({"Close": [100.0] * 40 + [20.0] * 20}, days)
     assert len(nse_fetcher._after_wrong_split(halved)) == 20
+
+
+def test_password_is_sent_only_after_gmail_proves_its_identity(monkeypatch, tmp_path):
+    steps = []
+
+    class SMTP:
+        def __init__(self, host, port, timeout):
+            assert timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def starttls(self, context=None):
+            assert context and context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+            steps.append("verified")
+
+        def login(self, *_):
+            steps.append("password")
+
+        def send_message(self, _):
+            steps.append("email")
+
+    monkeypatch.setattr(send_email.smtplib, "SMTP", SMTP)
+    monkeypatch.setenv("GMAIL_ADDRESS", "a@example.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "secret")
+    monkeypatch.setattr(sys, "argv", ["send_email.py", "--pattern", str(tmp_path / "*.xlsx")])
+    send_email.main()
+    assert steps == ["verified", "password", "email"]
 
 
 # ----------------------------------------------------- whole scan, fake Yahoo
